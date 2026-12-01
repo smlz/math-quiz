@@ -5,8 +5,8 @@
 
 A minimalistic live quiz app (not only) for math lessons, designed for
 _simplicity_ and _privacy_. A _host_ runs the game on a shared screen;
-_players_ join from their own devices with a 6-digit PIN or by
-scanning a QR code.
+_players_ join from their own devices by scanning a QR code or via a shared
+link.
 
 Question prompts and answer options are authored as _Typst_ source and
 rendered in the browser via
@@ -17,7 +17,9 @@ screen. Every question is multiple choice with exactly four options.
 There is no login, no tracking, no ads, no analytics, no telemetry, no
 cookies, no social media buttons. Only the host screen loads external scripts
 (to render _Typst_); player devices load nothing from third parties. The
-server stores no game data; its access logs are deleted after one day.
+server stores no game data and cannot read any: everything between host and
+players is end-to-end encrypted. Access logs from the backend server are
+deleted after one day.
 
 The full design is documented in [SPEC.md](SPEC.md); the quiz file format is
 described in [§3](SPEC.md#3-question-authoring).
@@ -29,7 +31,7 @@ risk!
 
 | Part | Location | Notes |
 |------|----------|-------|
-| Backend | [quiz_relay_api.py](quiz_relay_api.py) | A stateless FastAPI message relay that only passes opaque JSON along. No database.|
+| Backend | [quiz_relay_api.py](quiz_relay_api.py) | A stateless FastAPI message relay. It only passes opaque, encrypted JSON. No database.|
 | Frontend | [frontend/](frontend) | Vue 3 (Composition API) + Vite + TypeScript.|
 
 ## Prerequisites
@@ -61,8 +63,8 @@ npm run dev
 ```
 
 Vite proxies `/api` to the backend, so open only the Vite URL in the browser.
-Players join at `/` (the lobby's QR code links there with the PIN
-prefilled); the host screen is at `/create`.
+Players join at `/` through the lobby's join link (its QR code, or the
+link copied from the lobby); the host screen is at `/create`.
 
 ## Building
 

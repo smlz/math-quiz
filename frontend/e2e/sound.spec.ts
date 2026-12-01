@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
+import { readLobby } from "./session";
 import { loadMathQuiz } from "./mathQuiz";
 
 // What the host screen plays and when (src/sound/hostSound.ts). Headless
@@ -106,9 +107,9 @@ test("the host plays a tune through the quiz, cheers for the leaderboard and app
   await host.goto("/create");
   await loadMathQuiz(host);
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = await host.locator(".host-lobby__pin").textContent();
+  const lobby = await readLobby(host);
 
-  await player.goto(`/?pin=${pin}`);
+  await player.goto(lobby.link);
   await player.getByLabel("Nickname").fill("Ada");
   await player.getByRole("button", { name: "Beitreten" }).click();
   await expect(host.locator(".host-lobby__count")).toHaveText("1 Spieler:innen beigetreten");

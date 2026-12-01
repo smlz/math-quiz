@@ -5,10 +5,13 @@ import {
   reportAfterGrace,
   revealOutcome,
   SILENT_AFTER_MS,
+  subscribeToMessages,
   subscribeToState,
   type ConnectionStatus,
+  type IncomingMessage,
   type SessionSnapshot,
 } from "./quizClient";
+import { plainCodec, type PayloadCodec } from "./sessionCrypto";
 
 describe("rankForScore", () => {
   const scores = [36, 22, 22, 10, 0];
@@ -119,9 +122,21 @@ class FakeEventSource {
 describe("subscribeToState", () => {
   let snapshots: SessionSnapshot[];
   let pings: number;
+  let unreadable: number;
   let statuses: ConnectionStatus[];
   let stop: () => void;
   const latest = () => FakeEventSource.instances.at(-1)!;
+
+  function subscribe(codec: PayloadCodec) {
+    stop?.();
+    stop = subscribeToState("123456", codec, {
+      snapshot: (snapshot) => snapshots.push(snapshot),
+      status: (status) => statuses.push(status),
+      ping: () => pings++,
+      unreadable: () => unreadable++,
+    });
+    latest().open();
+  }
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -129,13 +144,9 @@ describe("subscribeToState", () => {
     FakeEventSource.instances = [];
     snapshots = [];
     pings = 0;
+    unreadable = 0;
     statuses = [];
-    stop = subscribeToState("123456", {
-      snapshot: (snapshot) => snapshots.push(snapshot),
-      status: (status) => statuses.push(status),
-      ping: () => pings++,
-    });
-    latest().open();
+    subscribe(plainCodec);
   });
 
   afterEach(() => {
@@ -144,11 +155,56 @@ describe("subscribeToState", () => {
     vi.useRealTimers();
   });
 
-  it("passes snapshots and pings on", () => {
+  it("passes snapshots and pings on", async () => {
     latest().emit("state", { phase: "lobby", question_index: null, players: [] });
     latest().emit("ping", {});
+    await vi.advanceTimersByTimeAsync(0);
     expect(snapshots).toHaveLength(1);
     expect(pings).toBe(1);
+  });
+
+  it("passes snapshots on in the order they arrived, however long each takes to decode", async () => {
+    subscribe({
+      ...plainCodec,
+      decodeState: async (data) => {
+        await new Promise((resolve) => setTimeout(resolve, (data as SessionSnapshot).seq === 1 ? 50 : 0));
+        return data;
+      },
+    });
+    latest().emit("state", { phase: "lobby", question_index: null, players: [], seq: 1 });
+    latest().emit("state", { phase: "lobby", question_index: null, players: [], seq: 2 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshots.map((snapshot) => snapshot.seq)).toEqual([1, 2]);
+  });
+
+  it("goes on passing snapshots on after a handler threw", async () => {
+    stop();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    let calls = 0;
+    stop = subscribeToState("123456", plainCodec, {
+      snapshot: () => {
+        if (++calls === 1) throw new Error("handler bug");
+      },
+    });
+    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
+    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+
+  it("reports a snapshot it cannot decode instead of passing it on", async () => {
+    subscribe({
+      ...plainCodec,
+      decodeState: async () => {
+        throw new Error("wrong key");
+      },
+    });
+    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshots).toEqual([]);
+    expect(unreadable).toBe(1);
   });
 
   it("leaves a dropped connection to the browser's own reconnect", () => {
@@ -251,5 +307,61 @@ describe("reportAfterGrace", () => {
     report.cancel();
     vi.advanceTimersByTime(10_000);
     expect(seen).toEqual([]);
+  });
+});
+
+describe("subscribeToMessages", () => {
+  /** An inbox that delivers `frames` and then stays open, as the relay's does. */
+  function stubInbox(...messages: object[]) {
+    const body = messages.map((message) => `event: message
+data: ${JSON.stringify(message)}
+
+`).join("");
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body));
+          init.signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+        },
+      });
+      return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+    });
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("passes messages on in the order they arrived, however long each takes to decode", async () => {
+    // The host scores answers in the order it receives them.
+    stubInbox({ player_id: "ada", payload: { slow: true } }, { player_id: "bo", payload: { slow: false } });
+    const slowFirst: PayloadCodec = {
+      ...plainCodec,
+      decodeMessage: async (data) => {
+        if ((data as { slow: boolean }).slow) await new Promise((resolve) => setTimeout(resolve, 50));
+        return data;
+      },
+    };
+    const received: IncomingMessage[] = [];
+    const stop = subscribeToMessages("123456", "token", slowFirst, (message) => received.push(message));
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    stop();
+    expect(received.map((message) => message.player_id)).toEqual(["ada", "bo"]);
+  });
+
+  it("drops a message it cannot decode and goes on with the next", async () => {
+    stubInbox({ player_id: "eve", payload: { forged: true } }, { player_id: "bo", payload: { forged: false } });
+    const codec: PayloadCodec = {
+      ...plainCodec,
+      decodeMessage: async (data) => {
+        if ((data as { forged: boolean }).forged) throw new Error("wrong key");
+        return data;
+      },
+    };
+    const received: IncomingMessage[] = [];
+    const stop = subscribeToMessages("123456", "token", codec, (message) => received.push(message));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    stop();
+    expect(received[0].player_id).toBe("bo");
   });
 });

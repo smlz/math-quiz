@@ -19,6 +19,7 @@ import {
   type IncomingMessage,
   type SessionSnapshot,
 } from "./quizClient";
+import type { PayloadCodec } from "./sessionCrypto";
 
 // Player messages arrive in bursts (a class joining, everyone answering), and
 // each snapshot goes out to every player: one per message would be quadratic.
@@ -84,6 +85,8 @@ export function answersAtRisk(status: LinkStatus, since: number): boolean {
 export interface HostLinkOptions {
   pin: string;
   hostToken: string;
+  /** Encodes what is broadcast and decodes what arrives. */
+  codec: PayloadCodec;
   /** The number of the latest snapshot sent before a reload of the page
    * (StoredHostSession.seq), which the next one must exceed. */
   seq?: number;
@@ -116,7 +119,7 @@ export interface HostLink {
 
 /** Starts reading the inbox and broadcasting, the first snapshot at once. */
 export function openHostLink(options: HostLinkOptions): HostLink {
-  const { pin, hostToken } = options;
+  const { pin, hostToken, codec } = options;
   const status: LinkStatus = { ...IDLE_LINK };
   let stopped = false;
 
@@ -163,6 +166,7 @@ export function openHostLink(options: HostLinkOptions): HostLink {
   const unsubscribe = subscribeToMessages(
     pin,
     hostToken,
+    codec,
     (message) => {
       if (!stopped) options.onMessage(message);
     },
@@ -206,7 +210,7 @@ export function openHostLink(options: HostLinkOptions): HostLink {
     slowTimer = setTimeout(() => update({ slow: true }), SLOW_BROADCAST_MS);
     const snapshot = { ...options.snapshot(), seq: nextSeq() };
     try {
-      await publishState(pin, hostToken, snapshot, controller.signal);
+      await publishState(pin, hostToken, codec, snapshot, controller.signal);
       // Repeats collapse into one line, so an unchanged heartbeat costs nothing.
       debugLog("broadcast", { phase: snapshot.phase, q: snapshot.question_index, players: snapshot.players.length });
       setBroadcast("open");
@@ -284,7 +288,7 @@ export function openHostLink(options: HostLinkOptions): HostLink {
   async function sayFarewell(farewell: SessionSnapshot | undefined) {
     if (farewell) {
       try {
-        await publishState(pin, hostToken, farewell);
+        await publishState(pin, hostToken, codec, farewell);
       } catch (e) {
         debugLog("farewell failed", { error: describeError(e) });
       }

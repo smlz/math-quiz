@@ -9,6 +9,7 @@ import {
   type IncomingMessage,
   type SessionSnapshot,
 } from "./quizClient";
+import { plainCodec } from "./sessionCrypto";
 
 vi.mock("./quizClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./quizClient")>()),
@@ -52,6 +53,7 @@ function open(seq?: number) {
   link = openHostLink({
     pin: "123456",
     hostToken: "secret",
+    codec: plainCodec,
     seq,
     snapshot: () => ({ phase, question_index: null, players: [] }),
     onMessage: (message) => messages.push(message),
@@ -67,14 +69,14 @@ beforeEach(() => {
   statuses = [];
   messages = [];
   phase = "lobby";
-  vi.mocked(publishState).mockImplementation((_pin, _token, snapshot, signal) => {
+  vi.mocked(publishState).mockImplementation((_pin, _token, _codec, snapshot, signal) => {
     sent.push(snapshot);
     return new Promise((resolve, reject) => {
       pending.push({ snapshot, succeed: () => resolve({ ok: true }), fail: reject });
       signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
     });
   });
-  vi.mocked(subscribeToMessages).mockImplementation((_pin, _token, onMessage, onStatus, onRefused) => {
+  vi.mocked(subscribeToMessages).mockImplementation((_pin, _token, _codec, onMessage, onStatus, onRefused) => {
     inbox = { message: onMessage, status: onStatus!, refuse: onRefused!, closed: false };
     return () => (inbox.closed = true);
   });

@@ -1,8 +1,8 @@
 # Math Quiz — Specification
 
 A live math quiz application. A **host** runs a game on a shared
-screen (e.g. projector); **players** join from their own devices using a PIN
-or QR code and answer questions in real time.
+screen (e.g. projector); **players** join from their own devices through a
+QR code or the same link sent around, and answer questions in real time.
 
 ## 1. Overview
 
@@ -10,7 +10,10 @@ or QR code and answer questions in real time.
   starts a live **session**.
 - Question sets are authored as plain Typst documents with standard Typst
   tooling (see §3), then pasted into a textbox.
-- Players join the session via a short numeric PIN or by scanning a QR code.
+- Players join by scanning the QR code on the shared screen, or by opening
+  the same link, which the host can copy and send around (e-mail, chat).
+  There is no PIN to type: the link carries the key that everything between
+  host and players is encrypted with (§4.2).
 - The player's own device shows **only four plain colored A/B/C/D
   buttons** — no question prompt or answer text/content is ever rendered
   there; the question and options are read off the shared host screen
@@ -23,7 +26,8 @@ or QR code and answer questions in real time.
   leaderboard before advancing.
 - Sessions are ephemeral and the game state lives in the host's browser; the
   backend is a stateless relay that stores nothing at all — not the quiz,
-  not the answers, not even a list of live sessions.
+  not the answers, not even a list of live sessions — and cannot read what
+  it forwards, as every payload is end-to-end encrypted.
 
 ## 2. Tech stack
 
@@ -32,6 +36,7 @@ or QR code and answer questions in real time.
 | Backend          | FastAPI (async), a single stateless module: `quiz_relay_api.py`     |
 | Database         | None. See §6.                                                      |
 | Real-time sync   | Server-Sent Events (SSE): two streams per session, see §4.2         |
+| Encryption       | End to end, with the browsers' WebCrypto (AES-256-GCM, HKDF), see §4.2 |
 | Frontend         | Vue 3 (Composition API) + Vite                                     |
 | Rendering        | Typst: the quiz file itself is a Typst document (§3.2), compiled and rendered to SVG or canvas client-side via `typst.ts` (WASM); question/answer text, math, and figures (e.g. via the `cetz` package) all go through this one pipeline |
 | QR code          | Generated client-side JS on the teacher page |
@@ -234,23 +239,29 @@ resolution matches compiling the file locally.
 LOBBY -> QUESTION -> REVEAL -> LEADERBOARD -> (next question or) FINISHED
 ```
 
-1. **Lobby**: host creates a session → the relay mints a 6-digit numeric PIN
-   and the host renders a QR code encoding a join URL
-   (`https://.../?pin=123456` — the player app is the site root, the host
-   page lives at `/create`; a `404.html` redirect trick makes real paths
-   like that one work on GitHub Pages, which has no server-side rewrites).
+1. **Lobby**: host creates a session → the relay mints a 6-digit numeric PIN,
+   the host's browser draws the session key (§4.2), and the host renders a
+   QR code encoding the join link (`https://.../?pin=123456#key=...` — the
+   player app is the site root, the host page lives at `/create`; a
+   `404.html` redirect trick makes real paths like that one work on GitHub
+   Pages, which has no server-side rewrites). The link is the **only way to
+   join**: the key is far too long to type, so neither the PIN nor the link
+   is shown as text. For pupils who cannot scan the code — on a laptop, say
+   — a "Link kopieren" button copies the link, and the teacher sends it by
+   e-mail or chat; without clipboard access the button offers it in a
+   prompt to copy by hand. Opened without a link, the player page says to
+   scan the code or open the teacher's link; opened with a link that has
+   lost its key, it says that the link is incomplete.
    Players join and choose a nickname, which reaches the host as an ordinary
    message; they appear in the host's lobby view, and see themselves
    confirmed in the next snapshot. Nicknames are stored in the client's
    localStorage and reused for later sessions: the join form comes prefilled,
    but joining always takes a tap, so a `/?pin=...` link alone can never
    hand a nickname to a session. The number of joined players is shown.
-   A device joins a session **once**: a pin typed into the join form for
-   which the device already holds a player — after a reload of a page whose
-   address lacked the pin, or in a new tab — resumes that player rather than
-   creating a second one, and once joined, the page puts the pin into its
-   address so that a reload resumes without the form (§4.3). Pupils on
-   laptops type the pin, so only the QR code's link would carry it otherwise.
+   A device joins a session **once**: the page keeps the pin in its address
+   and the key in localStorage (§4.2), so a reload resumes the player
+   without the form, and so does the link opened again in another tab,
+   rather than creating a second player (§4.3).
    The host can remove a player, mainly for a rude nickname: in the lobby
    from its list, during the game from the **players list** behind the
    footer's "Spieler:innen" button (the projected leaderboard has no
@@ -342,7 +353,8 @@ travels on either:
   **Public**: knowing the `pin` is what grants access, because the browser's
   native `EventSource` cannot send an auth header and a token in the query
   string would leak into access logs. Acceptable because every event on it is
-  broadcast to all participants anyway.
+  broadcast to all participants anyway, and encrypted (below): the pin alone
+  yields nothing but ciphertext.
 - **`/api/v1/session/{pin}/message_stream`** — players to the host. Carries
   `message` events, whose payload is `{player_id, payload}`, and the same
   `ping`s. **Host
@@ -371,6 +383,50 @@ Identity:
   server access logs. The sending player is identified by their token rather
   than by anything in the request body, so one player cannot send a message
   as another.
+
+End-to-end encryption (`frontend/src/api/sessionCrypto.ts`):
+
+- Every payload on both streams is encrypted by its sender and decrypted by
+  its receivers. The relay forwards ciphertext, and so does Cloudflare,
+  which terminates TLS in front of it. What they still see is the pin, the
+  player ids, who sends when, and from which address.
+- The host's browser draws a **256-bit session key** when it creates the
+  session. It reaches the players only in the join link's fragment
+  (`#key=...`), which browsers never send to any server — neither to the
+  relay nor to GitHub Pages, which serves the page. That separation is what
+  makes the encryption worth having: the page's code comes from GitHub
+  Pages, so the relay cannot hand out code that leaks the key.
+- The player page **takes the key out of its address** as soon as it opens
+  (`history.replaceState`, leaving `/?pin=...`) and keeps it in localStorage
+  under `math-quiz-key:{pin}` until it sees the final snapshot. In the
+  address bar it would be in plain sight: on the projector when a pupil's
+  screen is shown, in screenshots, in links copied from there. A reload, a
+  restored tab or a copy of the address finds the key by the pin. A key
+  that cannot be stored stays in the address, so a reload still works.
+- **One key for everyone.** A snapshot tells every player the same, so it is
+  sealed once and fanned out by the relay. The players' messages use the
+  same key, which is enough because only the host can read the inbox.
+  Each direction has its own AES-256-GCM key, derived with HKDF, so a
+  message cannot pass for a snapshot. A message also authenticates its
+  sender's `player_id` (as additional data), so the relay cannot pass one
+  player's message off as another's. Every payload is bound to its pin, and
+  its plaintext is padded to a multiple of 256 bytes, so that a join's
+  length does not give away the nickname's.
+- On the wire a payload is `{"v": 1, "iv": ..., "ct": ...}`: the random
+  nonce and the ciphertext with its tag, both base64url.
+- Replays need nothing extra: a stale snapshot is dropped by its number, and
+  a repeated message is deduplicated by the host (§4.3).
+- What does not decrypt is dropped — on the host with a line in the log,
+  since anyone who knows the pin can still mint a token and send something;
+  on the player with a banner saying that the link does not fit the running
+  quiz.
+- Decryption is asynchronous, so both streams pass payloads on strictly in
+  the order they arrived: the host scores answers in arrival order (§5).
+- A removed player keeps the key and can go on reading the snapshots. They
+  hold nothing a player may not see anyway, so there is no re-keying.
+- Encryption is the app's choice, not the relay's: the transport encodes and
+  decodes through a codec, and `plainCodec` sends payloads as they are. The
+  quiz always encrypts.
 
 ### 4.3 Reliability and reconnecting
 
@@ -426,12 +482,16 @@ What each side keeps locally:
   question it belongs to: a reveal of any other question ignores it, as that
   one was skipped. The score is not kept:
   it arrives with every snapshot from the reveal on (§6.2). The entry is
-  found by the pin in the page's address, or by the pin typed into the join
-  form; after joining, the page writes the pin into its address, so a
-  reload — or the browser restoring a discarded tab — resumes directly. The
-  relay replays nothing, so until the next heartbeat the page only says that
-  it is reconnecting.
-- **Host**: quiz source, `pin`/`host_token`, phase, roster, scores, the
+  found by the pin in the page's address, and the session key next to it
+  under `math-quiz-key:{pin}` (§4.2), so a reload — or the browser
+  restoring a discarded tab — resumes directly. The key is stored on
+  opening the link, before joining, and outlasts the player's removal by
+  the host, so rejoining needs no new link. A link that brings another key
+  for a stored pin belongs to a later quiz that drew the same pin: the
+  player stored under it is dropped rather than resumed.
+  The relay replays nothing, so until the next heartbeat the page only says
+  that it is reconnecting.
+- **Host**: quiz source, `pin`/`host_token`, the session key, phase, roster, scores, the
   current question's answers and the frozen correct-order list, removed
   players, when each player was last heard from, and the latest snapshot
   number, under `math-quiz-host`. Resuming is just reconnecting and
@@ -446,8 +506,8 @@ What each side keeps locally:
   quiz runs elsewhere and offers to take it over: the first tab then stops,
   and the second one loads what the first one stored. Browsers without Web
   Locks behave as if the lock were always free.
-- Both entries are removed when the quiz is over: the player's when it sees
-  the final snapshot, the host's when it closes the final screen (so a host
+- Both entries are removed when the quiz is over: the player's, with its
+  key, when it sees the final snapshot, the host's when it closes the final screen (so a host
   reload there still restores it). The player's tab keeps its final result
   in sessionStorage, so a reload of the final screen shows it again; it goes
   away with the tab, and cannot meet a later quiz on the same pin. There is
@@ -534,6 +594,7 @@ class QuestionState(NamedTuple):
 class HostState:
     pin: str
     host_token: str
+    key: str                 # session key (§4.2); reaches players only via the join link
     preamble: str            # template header + author imports/macros (§3.4),
                              # prepended to every snippet before compiling
     questions: list[QuestionState]
@@ -590,6 +651,9 @@ PlayerMessage = (
 )
 ```
 
+Both travel encrypted (§4.2); the shapes above are what the sender seals
+and the receiver opens.
+
 `visit` is a random number the player page draws once per load and sends
 with every join. It only feeds the host's diagnostic log: a join from a known
 player that carries a new `visit` means the device came back (a reload, a
@@ -600,7 +664,8 @@ is handled as before.
 ## 7. API surface
 
 Seven endpoints, mounted under `/api/v1` on the relay deployment. None of them
-inspects a payload. A `GET /` health check sits outside the prefix; it also
+inspects a payload, and the quiz's arrive end-to-end encrypted (§4.2), which
+the relay neither knows nor needs to. A `GET /` health check sits outside the prefix; it also
 returns the source-code URL (`{"ok": true, "source": ...}`, AGPL §13).
 
 | Method | Path                                    | Who    | Auth header      | Purpose |
@@ -643,8 +708,8 @@ purges the whole map.
 
 ## 8. Frontend (Vue 3)
 
-- **Host view** (`/create`): setup screen with textbox (start quiz button) -> PIN + QR
-  code display, live join list, question display (with Typst rendering, and
+- **Host view** (`/create`): setup screen with textbox (start quiz button) -> QR
+  code with a "Link kopieren" button (§4.1), live join list, question display (with Typst rendering, and
   no separate question-number label/heading; prompt and 2×2 answer grid
   sized per that question's `answer-area-fraction`, §3.2; per-option
   answer-count bars **hidden until reveal**, so the host doesn't see the
@@ -676,9 +741,10 @@ purges the whole map.
   Browsers only allow audio after a click, so after a reload mid-quiz the
   music resumes with the host's next click. Players' devices never play or
   load any sound.
-- **Player view** (`/`, the site root): join screen (PIN entry or QR scan →
-  prefilled PIN), nickname entry (first-time) and a link to the host view,
-  hidden when the page was opened with a PIN (i.e. from the QR code); then an answer UI of **exactly four plain
+- **Player view** (`/`, the site root): reached through the join link (QR
+  code or a copied link, §4.1), it asks for the nickname only — there is
+  no PIN entry. Opened without a link, it says how to join and links to the
+  host view. Then an answer UI of **exactly four plain
   colored A/B/C/D buttons and nothing else** — no question prompt, no
   option text/math/figures are ever rendered on the player device (that
   content is read off the shared host screen, §4.1). The player's nickname
@@ -727,7 +793,10 @@ purges the whole map.
   sessions.
 - Shared SSE client (`frontend/src/api/quizClient.ts`) holding the snapshot
   and message contracts, the heartbeat/staleness constants, and the scoring
-  function both roles run.
+  function both roles run. It encodes and decodes every payload with a codec
+  from `frontend/src/api/sessionCrypto.ts` (§4.2); `frontend/src/api/joinLink.ts`
+  builds and reads the join link, and moves its key from the address into
+  storage.
 
 ## 9. Non-functional requirements
 
@@ -762,9 +831,10 @@ purges the whole map.
 - Reasonable input validation: PIN and token shape are checked before any
   work happens. Request bodies are capped at 64 KiB (`413` beyond that).
   Payloads are otherwise opaque and are not validated by the relay — the
-  host ignores messages from senders it has not seen join, and answers for
-  the wrong question index. Since anyone who knows the pin can mint a token
-  and send any JSON object, the host treats every payload as untrusted: a
+  host drops what does not decrypt (§4.2), ignores messages from senders it
+  has not seen join, and answers for the wrong question index. Since anyone
+  with the join link can mint a token and send any JSON object, the host
+  treats every payload as untrusted: a
   nickname must be a string; it is normalized (NFKC), stripped of invisible
   and direction-override characters and of excess combining marks, cut to 30
   characters, and numbered if the name is already taken ("Ada (2)"), so
@@ -772,8 +842,9 @@ purges the whole map.
   cannot rename itself, `option_index` must be an integer within the
   question's options, and the roster is capped at 200 players.
 - Accepted risks, given 25 pupils in one room: anyone who knows the pin can
-  read the state stream and mint a player token, so a determined student
-  could spam the host's inbox. Only creating sessions is rate-limited (§7).
+  open the state stream and mint a player token. Without the link's key that
+  yields only ciphertext, and messages the host drops; a determined student
+  with the link could still spam the host's inbox. Only creating sessions is rate-limited (§7).
   Players are not, since a whole school shares one public address.
 
 ## 10. Out of scope for v1 (future extensions)
@@ -874,7 +945,7 @@ stateless parsing logic before the stateful real-time game loop:
    `join` messages, PIN/QR display) → question loop → reveal (using its own
    answer map plus the locally-known correct answer) → leaderboard → finish,
    broadcasting a snapshot on every change and on a 5 s heartbeat.
-5. **Player app**: join (PIN entry/QR, nickname from localStorage per §4.1)
+5. **Player app**: join (via the join link, nickname from localStorage per §4.1)
    → waiting/question/answer screens → feedback/score, driven purely by
    snapshots, with retry-until-observed for its own messages.
 6. **End-to-end pass**: a full game with 2+ real browser tabs, verifying
@@ -923,8 +994,8 @@ Correspondingly there are exactly two message directions: player → host, and
 host → all players (broadcast). All participants are present in the same
 *physical* location.
 
-Sessions are ephemeral: the host creates a session, players join via QR code
-or PIN. The application state is maintained by the host; the backend stores
+Sessions are ephemeral: the host creates a session, players join via a join
+link (QR code) — or, in an app that does not encrypt, via the PIN. The application state is maintained by the host; the backend stores
 no state at all (§6.1).
 
 ### A.2 Requirements
@@ -956,7 +1027,10 @@ no state at all (§6.1).
   host-only inbox (players → host). The host reads its inbox via `fetch` +
   `ReadableStream` so the token travels in a header; `EventSource` cannot
   send one (§4.2).
-- The backend never parses message payloads; they are opaque JSON.
+- The backend never parses message payloads; they are opaque JSON. Whether
+  they are encrypted end to end is the app's choice, made by the codec it
+  hands the frontend transport (§4.2); the relay is the same either way. The
+  quiz encrypts, which is why it can only be joined through its link.
 - Failures are visible: both roles show a "reconnecting" banner rather than
   healing silently, so it is known whether this happens in practice. Both
   streams carry a `ping` while quiet, so a client can tell a silent sender

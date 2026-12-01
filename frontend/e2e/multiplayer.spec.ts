@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
+import { openMessage, readLobby } from "./session";
 import { loadMathQuiz } from "./mathQuiz";
 
 // Full 3-question, 2-player game driven through real browser tabs (SPEC.md
@@ -27,14 +28,13 @@ test("host + 2 players play a full 3-question game", async ({ browser }) => {
   await loadMathQuiz(host);
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
 
-  const pin = await host.locator(".host-lobby__pin").textContent();
-  expect(pin).toMatch(/^\d{6}$/);
+  const lobby = await readLobby(host);
 
   for (const [page, nickname] of [
     [ada, "Ada"],
     [bo, "Bo"],
   ] as const) {
-    await page.goto(`/?pin=${pin}`);
+    await page.goto(lobby.link);
     await page.getByLabel("Nickname").fill(nickname);
     await page.getByRole("button", { name: "Beitreten" }).click();
     await expect(page.getByRole("heading", { name: `Du bist dabei, ${nickname}!` })).toBeVisible();
@@ -104,7 +104,7 @@ test("host + 2 players play a full 3-question game", async ({ browser }) => {
   // --- A join after the end is turned away rather than ranked last. ---
   const lateContext = await browser.newContext();
   const late = await lateContext.newPage();
-  await late.goto(`/?pin=${pin}`);
+  await late.goto(lobby.link);
   await late.getByLabel("Nickname").fill("Cy");
   await late.getByRole("button", { name: "Beitreten" }).click();
   await expect(late.getByRole("heading", { name: "Quiz beendet!" })).toBeVisible();
@@ -127,13 +127,13 @@ test("the leaderboard animates from the old standings into the new ones", async 
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = await host.locator(".host-lobby__pin").textContent();
+  const lobby = await readLobby(host);
 
   for (const [page, nickname] of [
     [ada, "Ada"],
     [bo, "Bo"],
   ] as const) {
-    await page.goto(`/?pin=${pin}`);
+    await page.goto(lobby.link);
     await page.getByLabel("Nickname").fill(nickname);
     await page.getByRole("button", { name: "Beitreten" }).click();
     await expect(page.getByRole("heading", { name: `Du bist dabei, ${nickname}!` })).toBeVisible();
@@ -193,9 +193,9 @@ test("host and player recover from a reload mid-quiz", async ({ browser }) => {
   await host.goto("/create");
   await loadMathQuiz(host);
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = await host.locator(".host-lobby__pin").textContent();
+  const lobby = await readLobby(host);
 
-  await ada.goto(`/?pin=${pin}`);
+  await ada.goto(lobby.link);
   await ada.getByLabel("Nickname").fill("Ada");
   await ada.getByRole("button", { name: "Beitreten" }).click();
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
@@ -251,9 +251,11 @@ test("host and player recover from a reload mid-quiz", async ({ browser }) => {
   await expect(ada.getByText("Du hast auf Platz 1 mit 39 Punkten abgeschlossen")).toBeVisible({
     timeout: 10_000,
   });
-  // The player's credential is useless once it has seen the end ...
+  // The player's credential and the key are useless once it has seen the end ...
   expect(
-    await ada.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("math-quiz-player:"))),
+    await ada.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith("math-quiz-player:") || k.startsWith("math-quiz-key:")),
+    ),
   ).toEqual([]);
 
   // ... the host's only once the teacher closes the final screen.
@@ -274,9 +276,9 @@ test("the reveal confirms a join the question left unconfirmed", async ({ browse
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = await host.locator(".host-lobby__pin").textContent();
+  const lobby = await readLobby(host);
 
-  await ada.goto(`/?pin=${pin}`);
+  await ada.goto(lobby.link);
   await ada.getByLabel("Nickname").fill("Ada");
   await ada.getByRole("button", { name: "Beitreten" }).click();
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
@@ -293,13 +295,14 @@ test("the reveal confirms a join the question left unconfirmed", async ({ browse
   await host.getByRole("button", { name: "Alle haben geantwortet — Antwort zeigen" }).click();
   await expect(ada.locator(".player-app__reveal-wrong")).toBeVisible();
 
-  let joinsAfterReveal = 0;
+  const sentAfterReveal: Promise<{ type?: string }>[] = [];
   ada.on("request", (request) => {
-    if (request.url().endsWith("/message") && request.postDataJSON()?.type === "join") joinsAfterReveal++;
+    if (request.url().endsWith("/message")) sentAfterReveal.push(openMessage(lobby, request));
   });
   // Longer than the 2 s re-send interval, with room for one in flight.
   await ada.waitForTimeout(4500);
-  expect(joinsAfterReveal).toBeLessThanOrEqual(1);
+  const joinsAfterReveal = (await Promise.all(sentAfterReveal)).filter((message) => message.type === "join");
+  expect(joinsAfterReveal.length).toBeLessThanOrEqual(1);
 
   await hostContext.close();
   await adaContext.close();
@@ -313,9 +316,9 @@ test("a lost answer is re-sent while the join is still unconfirmed", async ({ br
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = await host.locator(".host-lobby__pin").textContent();
+  const lobby = await readLobby(host);
 
-  await ada.goto(`/?pin=${pin}`);
+  await ada.goto(lobby.link);
   await ada.getByLabel("Nickname").fill("Ada");
   await ada.getByRole("button", { name: "Beitreten" }).click();
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
@@ -331,7 +334,7 @@ test("a lost answer is re-sent while the join is still unconfirmed", async ({ br
 
   let dropped = false;
   await ada.route("**/session/*/message", async (route) => {
-    if (!dropped && route.request().postDataJSON()?.type === "answer") {
+    if (!dropped && (await openMessage(lobby, route.request())).type === "answer") {
       dropped = true;
       await route.abort();
     } else {

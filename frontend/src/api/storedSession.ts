@@ -3,18 +3,21 @@
 // second player / abandoning a running quiz.
 //
 // Entries live for exactly as long as the quiz does: they are written on join
-// and removed on `session_finished`. There is deliberately no TTL -- a quiz
-// that is never finished keeps its entry so a player can come back to it
-// hours later.
+// (the session key: on opening the join link) and removed on
+// `session_finished`. There is deliberately no TTL -- a quiz that is never
+// finished keeps its entry so a player can come back to it hours later.
 
 import { debugLog, describeError } from "../debug/debugLog";
 
 const PLAYER_KEY_PREFIX = "math-quiz-player:";
+const SESSION_KEY_PREFIX = "math-quiz-key:";
 const RESULT_KEY_PREFIX = "math-quiz-result:";
 const HOST_KEY = "math-quiz-host";
 // The nickname last joined with, prefilled into the next join form.
 const NICKNAME_KEY = "math-quiz-nickname";
 
+/** The key to it is stored on its own (loadSessionKey): it is needed before
+ * joining, and again after the host removed the player. */
 export interface StoredPlayerSession {
   pin: string;
   playerId: string;
@@ -29,6 +32,9 @@ export interface StoredPlayerSession {
 export interface StoredHostSession {
   pin: string;
   hostToken: string;
+  /** The session key (sessionCrypto.ts). Absent in entries written before
+   * the payloads were encrypted, which cannot be carried on. */
+  key: string;
   quizSource: string;
   /** The `?src=` link the quiz was loaded from, so its images can be
    * fetched again after a reload. Absent for a pasted quiz. */
@@ -91,6 +97,21 @@ export function savePlayerSession(session: StoredPlayerSession): void {
 
 export function clearPlayerSession(pin: string): void {
   localStorage.removeItem(PLAYER_KEY_PREFIX + pin);
+}
+
+/** The session key (sessionCrypto.ts) of the quiz on `pin`, as the join link
+ * brought it (joinLink.ts). */
+export function loadSessionKey(pin: string): string | null {
+  const key = read<unknown>(SESSION_KEY_PREFIX + pin);
+  return typeof key === "string" ? key : null;
+}
+
+export function saveSessionKey(pin: string, key: string): void {
+  write(SESSION_KEY_PREFIX + pin, key);
+}
+
+export function clearSessionKey(pin: string): void {
+  localStorage.removeItem(SESSION_KEY_PREFIX + pin);
 }
 
 // In sessionStorage, as it only serves a reload of this very tab: it goes away

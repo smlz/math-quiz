@@ -1,38 +1,64 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onUnmounted, ref, watch } from "vue";
 import QRCode from "qrcode";
+import { debugLog } from "../debug/debugLog";
 import SoundToggle from "./SoundToggle.vue";
 
 const props = defineProps<{
-  pin: string;
+  /** The only way to join (joinLink.ts): it carries the session key. */
+  joinUrl: string;
   players: { player_id: string; nickname: string }[];
 }>();
 
 defineEmits<{ start: []; end: []; remove: [playerId: string] }>();
 
-// BASE_URL already has a trailing slash; it is "/" both in dev and on
-// quiz.smlz.ch, but going through it keeps the link correct if the app is
-// ever served from a subpath again.
-const joinBase = `${location.origin}${import.meta.env.BASE_URL}`;
-const joinUrl = `${joinBase}?pin=${props.pin}`;
 const qrDataUrl = ref("");
+const copied = ref(false);
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
 watch(
-  () => props.pin,
-  async (pin) => {
-    qrDataUrl.value = await QRCode.toDataURL(`${joinBase}?pin=${pin}`, { width: 300 });
+  () => props.joinUrl,
+  async (url) => {
+    qrDataUrl.value = await QRCode.toDataURL(url, { width: 360 });
   },
   { immediate: true },
 );
+
+/** For pupils who cannot scan the code, e.g. on a laptop: the teacher sends
+ * them the link by e-mail or chat. It is never shown on the projector, which
+ * would gain nothing over the QR code. */
+async function copyLink() {
+  try {
+    await navigator.clipboard.writeText(props.joinUrl);
+    debugLog("join link copied");
+    copied.value = true;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copied.value = false), 2000);
+  } catch {
+    // No clipboard here (an older browser, or access refused): the link
+    // to copy by hand instead.
+    debugLog("join link shown for copying");
+    window.prompt("Link zum Beitreten:", props.joinUrl);
+  }
+}
+
+onUnmounted(() => clearTimeout(copiedTimer));
 </script>
 
 <template>
   <section class="host-lobby">
-    <h2 class="host-lobby__title">Beitreten auf <a class="host-lobby__url" :href="joinBase">{{ joinBase }}</a></h2>
-    <p class="host-lobby__pin">{{ pin }}</p>
-    <a :href="joinUrl" target="_blank" rel="noopener noreferrer">
-      <img v-if="qrDataUrl" :src="qrDataUrl" :alt="`QR-Code für ${joinUrl}`" class="host-lobby__qr" />
+    <h2 class="host-lobby__title">QR-Code scannen, um beizutreten</h2>
+    <a class="host-lobby__link" :href="joinUrl" target="_blank" rel="noopener noreferrer">
+      <img v-if="qrDataUrl" :src="qrDataUrl" alt="QR-Code zum Beitreten" class="host-lobby__qr" />
     </a>
+    <button
+      type="button"
+      class="host-lobby__copy"
+      title="Zum Verschicken, z. B. per E-Mail oder Chat"
+      @click="copyLink"
+    >
+      {{ copied ? "Link kopiert ✓" : "Link kopieren" }}
+    </button>
     <p class="host-lobby__count">{{ players.length }} Spieler:innen beigetreten</p>
     <ul class="host-lobby__roster">
       <li v-for="player in players" :key="player.player_id">
@@ -88,26 +114,21 @@ watch(
 }
 .host-lobby__title {
   font-size: 2rem;
-  margin: 0.5rem 0 1.5rem 0;
+  margin: 0.5rem 0 0;
 }
-.host-lobby__url {
-  font-size: 2.2rem;
-  padding-left: 0.3rem;
-  font-family: var(--mono);
-  font-weight: bold;
-  letter-spacing: -2px;
-  color: var(--text) ;
-  text-decoration: none;
-}
-.host-lobby__pin {
-  font-size: 3rem;
-  font-weight: 700;
-  letter-spacing: 0.25em;
-  margin: 0.5rem 0;
+.host-lobby__link {
+  align-self: center;
 }
 .host-lobby__qr {
-  margin: 2rem auto;
+  margin: 1rem auto 0.5rem;
   display: block;
+}
+.host-lobby__copy {
+  align-self: center;
+  min-height: 0;
+  margin-bottom: 1rem;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.9rem;
 }
 .host-lobby__count {
   color: #444;

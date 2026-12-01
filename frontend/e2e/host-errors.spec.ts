@@ -12,7 +12,7 @@ test("host explains that no pin is free when the relay answers 503", async ({ pa
   await page.goto("/create");
   await page.getByRole("button", { name: "Quiz erstellen" }).click();
 
-  await expect(page.locator(".host-setup__errors")).toContainText("Gerade sind alle Spiel-PINs vergeben");
+  await expect(page.locator(".host-setup__errors")).toContainText("Gerade laufen zu viele Quiz gleichzeitig");
   await expect(page.getByRole("button", { name: "Quiz erstellen" })).toBeEnabled();
 });
 
@@ -31,7 +31,7 @@ test("the editor is read-only while the quiz is being created", async ({ page })
   await expect(page.getByRole("button", { name: /Verbindung zum Server/ })).toBeVisible();
   await expect(editor).not.toBeEditable();
   answer();
-  await expect(page.locator(".host-setup__errors")).toContainText("Gerade sind alle Spiel-PINs vergeben");
+  await expect(page.locator(".host-setup__errors")).toContainText("Gerade laufen zu viele Quiz gleichzeitig");
   await expect(editor).toBeEditable();
 });
 

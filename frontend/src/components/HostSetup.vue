@@ -165,7 +165,7 @@ function createSessionErrorMessage(error: unknown): string {
   // The relay answers 503 when it cannot hand out a pin: every pin is taken,
   // or too many sessions are live. Both clear up on their own.
   if (error instanceof RelayError && error.status === 503) {
-    return "Gerade sind alle Spiel-PINs vergeben. Bitte versuche es in ein paar Minuten noch einmal.";
+    return "Gerade laufen zu viele Quiz gleichzeitig. Bitte versuche es in ein paar Minuten noch einmal.";
   }
   // 429: this network (usually the whole school) has started too many
   // quizzes in a short time. One more is allowed every minute, so the wait

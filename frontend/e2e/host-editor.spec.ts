@@ -38,9 +38,9 @@ test("a running quiz reloads without asking", async ({ page }) => {
   await page.goto("/create");
   await editQuiz(page);
   await page.getByRole("button", { name: "Quiz erstellen" }).click();
-  await expect(page.locator(".host-lobby__pin")).toBeVisible();
+  await expect(page.locator(".host-lobby__qr")).toBeVisible();
 
   await page.reload();
-  await expect(page.locator(".host-lobby__pin")).toBeVisible();
+  await expect(page.locator(".host-lobby__qr")).toBeVisible();
   expect(prompts()).toBe(0);
 });

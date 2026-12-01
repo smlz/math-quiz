@@ -13,12 +13,18 @@ import {
   type RevealOutcome,
   type SessionSnapshot,
 } from "../api/quizClient";
+import { takeJoinLink } from "../api/joinLink";
+import { encryptedCodec, type PayloadCodec } from "../api/sessionCrypto";
 import {
   clearPlayerSession,
+  clearSessionKey,
   forgetNickname,
+  loadPlayerSession,
   loadResult,
+  loadSessionKey,
   savePlayerSession,
   saveResult,
+  saveSessionKey,
   type StoredPlayerSession,
 } from "../api/storedSession";
 import { addDebugSecret, debugLog, setDebugContext, startDebugLog } from "../debug/debugLog";
@@ -49,6 +55,24 @@ const VISIT = Math.floor(Math.random() * 2 ** 31);
 
 startDebugLog("player");
 
+// The join link this page was opened with. Its key leaves the address at once
+// and stays in storage until the quiz ends; the pin stays, to find it there.
+const link = takeJoinLink({
+  load: loadSessionKey,
+  save(pin, key) {
+    // Another quiz has drawn this pin since: a player stored under it belongs
+    // to the earlier one, and would only send messages this host cannot read.
+    const stale = loadPlayerSession(pin);
+    if (stale) {
+      debugLog("stored player belongs to another quiz", { pin, player: stale.playerId });
+      clearPlayerSession(pin);
+    }
+    saveSessionKey(pin, key);
+  },
+});
+addDebugSecret(link.key);
+debugLog("join link", { pin: link.pin ?? "-", key: link.keyFrom ?? "-" });
+
 const status = ref<Status>("join");
 // This device's own connection, as the state stream reports it.
 const streamStatus = ref<ConnectionStatus>("open");
@@ -56,8 +80,15 @@ const streamStatus = ref<ConnectionStatus>("open");
 // still arrive -- the connection works, the host has gone quiet -- and
 // "connection" when nothing arrives at all.
 const overdue = ref<"host" | "connection" | null>(null);
-const banner = computed(() => (streamStatus.value !== "open" ? "connection" : overdue.value));
+// The latest snapshot could not be decrypted: the key in the link is not this
+// quiz's, which waiting does not mend.
+const unreadable = ref(false);
+const banner = computed(() =>
+  streamStatus.value !== "open" ? "connection" : unreadable.value ? "link" : overdue.value,
+);
 const pin = ref<string | null>(null);
+// What encrypts with the link's key (sessionCrypto.ts).
+let codec: PayloadCodec | null = null;
 const playerId = ref<string | null>(null);
 const playerToken = ref<string | null>(null);
 const nickname = ref<string | null>(null);
@@ -72,16 +103,16 @@ const revealResult = ref<RevealOutcome>("none");
 const revealCorrectIndex = ref<number | null>(null);
 const myScore = ref(0);
 const myRank = ref<number | null>(null);
-// Prefill and explanation for the join form after the host removed us.
-const joinPin = ref<string | undefined>();
+// Explanation for the join form after the host removed us.
 const joinNotice = ref<string | undefined>();
 
 // This tab has seen the end of the quiz in its address: a reload comes back to
-// the final screen, with nothing left to connect to.
-const addressPin = new URLSearchParams(location.search).get("pin");
-const result = addressPin ? loadResult(addressPin) : null;
+// the final screen, with nothing left to connect to -- nor to decrypt, should
+// the link have been opened again.
+const result = link.pin ? loadResult(link.pin) : null;
 if (result) {
-  debugLog("final result restored", { pin: addressPin });
+  debugLog("final result restored", { pin: link.pin });
+  clearSessionKey(link.pin!);
   nickname.value = result.nickname;
   myScore.value = result.score;
   myRank.value = result.rank;
@@ -135,6 +166,7 @@ const questionInstruction = computed(() =>
 function handleSnapshot(snapshot: SessionSnapshot) {
   lastSnapshotAt = Date.now();
   overdue.value = null;
+  unreadable.value = false;
 
   const me = playerId.value;
   if (!me) return;
@@ -203,8 +235,12 @@ function handleSnapshot(snapshot: SessionSnapshot) {
       if (listed) joinAcknowledged.value = true;
       status.value = snapshot.phase;
       if (snapshot.phase === "finished") {
-        // The quiz is over, so the reconnect credential has no further use.
-        if (pin.value) clearPlayerSession(pin.value);
+        // The quiz is over, so neither the reconnect credential nor the key
+        // has any further use.
+        if (pin.value) {
+          clearPlayerSession(pin.value);
+          clearSessionKey(pin.value);
+        }
         if (pin.value && nickname.value) {
           saveResult(pin.value, { nickname: nickname.value, score: myScore.value, rank: myRank.value });
         }
@@ -247,7 +283,7 @@ function send(message: PlayerMessage, retry = false) {
   // The nickname stays out of the log, see debugLog.ts.
   debugLog(retry ? "resend" : "send", message.type === "join" ? { type: "join" } : { ...message });
   lastSentAt[message.type] = Date.now();
-  return sendMessage(pin.value!, playerToken.value!, message);
+  return sendMessage(pin.value!, { playerId: playerId.value!, playerToken: playerToken.value! }, codec!, message);
 }
 
 /** Re-sends whatever the host has not confirmed in time, and notices when
@@ -293,17 +329,6 @@ function tick() {
   }
 }
 
-/** Puts the pin into the address, so that a reload -- or the browser bringing
- * back a tab it had discarded -- returns to this player rather than to an
- * empty join form. A pin typed into the form is not in the address
- * otherwise; only the lobby's QR code puts it there. */
-function rememberPinInAddress(sessionPin: string) {
-  const url = new URL(location.href);
-  if (url.searchParams.get("pin") === sessionPin) return;
-  url.searchParams.set("pin", sessionPin);
-  history.replaceState(history.state, "", url);
-}
-
 function teardown() {
   unsubscribe?.();
   unsubscribe = null;
@@ -315,12 +340,12 @@ function teardown() {
 
 /** The host removed this player, most likely over its nickname. The id is
  * dead for this session, so forget it along with the remembered name and
- * offer the join form again: joining anew mints a fresh id under a new name. */
+ * offer the join form again: joining anew mints a fresh id under a new name.
+ * The key stays, as the quiz goes on. */
 function leaveAfterRemoval() {
   teardown();
   if (pin.value) clearPlayerSession(pin.value);
   forgetNickname();
-  joinPin.value = pin.value ?? undefined;
   joinNotice.value = "Wähle einen anderen Namen, um wieder beizutreten.";
 
   playerId.value = null;
@@ -337,6 +362,7 @@ function leaveAfterRemoval() {
   myScore.value = 0;
   myRank.value = null;
   overdue.value = null;
+  unreadable.value = false;
   streamStatus.value = "open";
   status.value = "join";
 }
@@ -351,8 +377,9 @@ function onJoined(session: StoredPlayerSession, resumed: boolean) {
     selected: session.selectedIndex,
   });
   joinNotice.value = undefined;
-  rememberPinInAddress(session.pin);
   pin.value = session.pin;
+  // PlayerJoin only joins with the link's key.
+  codec = encryptedCodec(link.key!, session.pin);
   playerId.value = session.playerId;
   playerToken.value = session.playerToken;
   nickname.value = session.nickname;
@@ -367,8 +394,9 @@ function onJoined(session: StoredPlayerSession, resumed: boolean) {
   lastSnapshotAt = lastPingAt = Date.now();
   lastSeq = 0;
 
-  unsubscribe = subscribeToState(session.pin, {
+  unsubscribe = subscribeToState(session.pin, codec, {
     snapshot: handleSnapshot,
+    unreadable: () => (unreadable.value = true),
     status: (state) => {
       // A stream that has just come back gets the full STALE_AFTER_MS for
       // its first snapshot; otherwise `tick` puts the banner straight back up.
@@ -408,7 +436,7 @@ onUnmounted(teardown);
 <template>
   <div class="player-app">
     <template v-if="status === 'join'">
-      <PlayerJoin :initial-pin="joinPin" :notice="joinNotice" @joined="onJoined" />
+      <PlayerJoin :pin="link.pin" :session-key="link.key" :notice="joinNotice" @joined="onJoined" />
       <AppFooter compact class="player-app__footer" />
     </template>
 
@@ -417,6 +445,9 @@ onUnmounted(teardown);
         <p class="player-app__nickname">{{ nickname }}</p>
         <p v-if="banner === 'connection'" class="player-app__reconnecting">
           Verbindung wird wiederhergestellt …
+        </p>
+        <p v-else-if="banner === 'link'" class="player-app__reconnecting player-app__reconnecting--link">
+          Dieser Link passt nicht zum laufenden Quiz. Öffne den Link deiner Lehrperson noch einmal.
         </p>
         <p v-else-if="banner === 'host'" class="player-app__reconnecting player-app__reconnecting--host">
           Die Lehrperson hat gerade keine Verbindung. Bitte warten und die Seite nicht neu laden.

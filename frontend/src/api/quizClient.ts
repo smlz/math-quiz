@@ -10,8 +10,12 @@
 // heartbeat. Nothing here replays, buffers or acknowledges anything. Snapshots
 // are numbered, so one that arrives late -- after a stalled connection let a
 // backlog through all at once -- is recognized and dropped.
+//
+// Every payload goes out encoded, and comes in decoded, by the session's
+// codec (sessionCrypto.ts): the app decides whether that encrypts it.
 
 import { debugLog, describeError } from "../debug/debugLog";
+import type { PayloadCodec } from "./sessionCrypto";
 
 // In dev and in the build for the Playwright e2e run (`--mode e2e`) go through
 // Vite's proxy to the local backend; the production build is served from
@@ -99,8 +103,8 @@ export type PlayerMessage =
   | { type: "join"; nickname: string; visit?: number }
   | { type: "answer"; question_index: number; option_index: number };
 
-/** A player message as the relay delivers it: the sender is attributed by
- * the server from the token, never taken from the body. */
+/** A player message as the relay delivers it, decoded: the sender is
+ * attributed by the server from the token, never taken from the body. */
 export interface IncomingMessage {
   player_id: string;
   payload: PlayerMessage;
@@ -291,28 +295,41 @@ export async function endSession(pin: string, hostToken: string): Promise<void> 
   }
 }
 
-export function publishState(
+export async function publishState(
   pin: string,
   hostToken: string,
+  codec: PayloadCodec,
   snapshot: SessionSnapshot,
   signal?: AbortSignal,
 ): Promise<{ ok: boolean }> {
-  return postJson(`/session/${pin}/state`, snapshot, {
+  return postJson(`/session/${pin}/state`, await codec.encodeState(snapshot), {
     headers: { [HOST_TOKEN_HEADER]: hostToken },
     timeoutMs: PUBLISH_TIMEOUT_MS,
     signal,
   });
 }
 
-export function sendMessage(
+export async function sendMessage(
   pin: string,
-  playerToken: string,
+  player: PlayerCredentials,
+  codec: PayloadCodec,
   message: PlayerMessage,
 ): Promise<{ ok: boolean }> {
-  return postJson(`/session/${pin}/message`, message, {
-    headers: { [PLAYER_TOKEN_HEADER]: playerToken },
+  return postJson(`/session/${pin}/message`, await codec.encodeMessage(message, player.playerId), {
+    headers: { [PLAYER_TOKEN_HEADER]: player.playerToken },
     timeoutMs: SEND_TIMEOUT_MS,
   });
+}
+
+/** Runs tasks one after another, in the order they were queued. Decoding a
+ * payload takes a promise, and one that arrived later must not overtake an
+ * earlier one: the host scores answers in the order it receives them. */
+function inOrder(): (task: () => Promise<void>) => void {
+  let tail = Promise.resolve();
+  return (task) => {
+    // A handler that throws must not stop everything after it.
+    tail = tail.then(task).catch((e) => console.error("Handling a payload failed", e));
+  };
 }
 
 // Streams
@@ -336,6 +353,9 @@ export interface StateHandlers {
   /** A keep-alive from the relay: the connection works, even while the host
    * sends nothing. */
   ping?: () => void;
+  /** A snapshot that the codec could not decode: one sealed with another
+   * key, as from a later quiz that drew the same pin, or a damaged link's. */
+  unreadable?: () => void;
 }
 
 /** Players read the public state stream with the native EventSource. It
@@ -344,8 +364,9 @@ export interface StateHandlers {
  * RECONNECT_GRACE_MS. Two cases it does not heal are handled here: an HTTP
  * error ends it for good, and a connection that died silently never errors
  * at all, it just stops carrying anything, not even the relay's pings. */
-export function subscribeToState(pin: string, handlers: StateHandlers): () => void {
+export function subscribeToState(pin: string, codec: PayloadCodec, handlers: StateHandlers): () => void {
   const report = reportAfterGrace(handlers.status ?? (() => {}));
+  const deliver = inOrder();
   let source: EventSource | null = null;
   let lastFrameAt = Date.now();
   let lastCheckAt = Date.now();
@@ -366,7 +387,18 @@ export function subscribeToState(pin: string, handlers: StateHandlers): () => vo
     source = current;
     current.addEventListener("state", (event) => {
       alive();
-      handlers.snapshot(JSON.parse((event as MessageEvent).data));
+      const data: string = (event as MessageEvent).data;
+      deliver(async () => {
+        let snapshot: SessionSnapshot;
+        try {
+          snapshot = (await codec.decodeState(JSON.parse(data))) as SessionSnapshot;
+        } catch (e) {
+          debugLog("snapshot unreadable", { error: describeError(e) });
+          if (!stopped) handlers.unreadable?.();
+          return;
+        }
+        if (!stopped) handlers.snapshot(snapshot);
+      });
     });
     current.addEventListener("ping", () => {
       alive();
@@ -441,11 +473,29 @@ const STREAM_MIN_LIFETIME_MS = 10_000;
 export function subscribeToMessages(
   pin: string,
   hostToken: string,
+  codec: PayloadCodec,
   onMessage: (message: IncomingMessage) => void,
   onStatus: (status: ConnectionStatus) => void = () => {},
   onRefused: () => void = () => {},
 ): () => void {
   const controller = new AbortController();
+  const deliver = inOrder();
+
+  /** Anyone who knows the pin can send the host anything, so a message that
+   * does not decode is dropped -- with a line in the log, without its
+   * content. */
+  function receive({ player_id, payload }: { player_id: string; payload: unknown }) {
+    deliver(async () => {
+      let decoded: PlayerMessage;
+      try {
+        decoded = (await codec.decodeMessage(payload, player_id)) as PlayerMessage;
+      } catch (e) {
+        debugLog("message unreadable", { player: player_id, error: describeError(e) });
+        return;
+      }
+      if (!controller.signal.aborted) onMessage({ player_id, payload: decoded });
+    });
+  }
 
   void (async () => {
     while (!controller.signal.aborted) {
@@ -481,7 +531,7 @@ export function subscribeToMessages(
         feed();
         const openedAt = Date.now();
         for await (const frame of readEventStream(response.body, feed)) {
-          if (frame.event === "message") onMessage(JSON.parse(frame.data));
+          if (frame.event === "message") receive(JSON.parse(frame.data));
         }
         debugLog("message stream ended", { after: `${Math.round((Date.now() - openedAt) / 1000)}s` });
         // The relay ends the stream every few minutes; that is routine and

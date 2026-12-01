@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { readLobby } from "./session";
 
 test("host removes a player, who can rejoin under a new name", async ({ browser }) => {
   const host = await (await browser.newContext()).newPage();
@@ -7,9 +8,9 @@ test("host removes a player, who can rejoin under a new name", async ({ browser 
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = (await host.locator(".host-lobby__pin").textContent())!;
+  const lobby = await readLobby(host);
 
-  await pupil.goto(`/?pin=${pin}`);
+  await pupil.goto(lobby.link);
   await pupil.getByLabel("Nickname").fill("Rude");
   await pupil.getByRole("button", { name: "Beitreten" }).click();
   await expect(pupil.getByRole("heading", { name: "Du bist dabei, Rude!" })).toBeVisible();
@@ -20,7 +21,8 @@ test("host removes a player, who can rejoin under a new name", async ({ browser 
 
   // The pupil's device drops its identity and the remembered name...
   await expect(pupil.locator(".player-join__notice")).toContainText("anderen Namen");
-  await expect(pupil.getByLabel("Spiel-PIN")).toHaveValue(pin);
+  // The device keeps the key while the quiz runs, so no new link is needed.
+  await expect(pupil).toHaveURL(lobby.address);
   await expect(pupil.getByLabel("Nickname")).toHaveValue("");
   await expect(pupil.getByLabel("Nickname")).toBeEditable();
   // ...and the old id stays out, even though it was retrying its join.

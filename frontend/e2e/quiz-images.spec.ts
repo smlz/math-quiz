@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "./fixtures";
+import { mintPlayer, readLobby, sendAsPlayer, type Lobby } from "./session";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -101,14 +102,8 @@ test("a pasted quiz is told that images need a link", async ({ page }) => {
   await expect(page.locator(".typst-figure__error").first()).toContainText("per Link");
 });
 
-async function joinPlayer(request: APIRequestContext, pin: string, nickname: string) {
-  const minted = await request.post(`/api/v1/session/${pin}`);
-  const token = (await minted.json()).player_token;
-  const joined = await request.post(`/api/v1/session/${pin}/message`, {
-    headers: { "X-Player-Token": token },
-    data: { type: "join", nickname },
-  });
-  expect(joined.ok()).toBe(true);
+async function joinPlayer(request: APIRequestContext, lobby: Lobby, nickname: string) {
+  await sendAsPlayer(request, lobby, await mintPlayer(request, lobby), { type: "join", nickname });
 }
 
 test("images survive a host reload mid-quiz", async ({ page, request }) => {
@@ -120,8 +115,8 @@ test("images survive a host reload mid-quiz", async ({ page, request }) => {
   await page.goto(`/create?src=${encodeURIComponent(`${ORIGIN}/quizzes/formen/quiz.typ`)}`);
   await expect.poll(async () => (await imageHrefs(page, ".host-setup__preview")).length).toBe(2);
   await page.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = (await page.locator(".host-lobby__pin").textContent())!;
-  await joinPlayer(request, pin, "Ada");
+  const lobby = await readLobby(page);
+  await joinPlayer(request, lobby, "Ada");
   await page.getByRole("button", { name: "Frage starten" }).click();
 
   // Without `?src=`: the session itself has to remember where the quiz came from.

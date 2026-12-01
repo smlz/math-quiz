@@ -2,7 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { answersAtRisk, IDLE_LINK, openHostLink, type HostLink, type LinkStatus } from "../api/hostLink";
 import { acquireHostLock, type HostLock } from "../api/hostLock";
+import { joinLink } from "../api/joinLink";
 import type { HostCredentials, IncomingMessage, Phase, SessionSnapshot } from "../api/quizClient";
+import { encryptedCodec, generateSessionKey, isSessionKey } from "../api/sessionCrypto";
 import { clearHostSession, loadHostSession, saveHostSession } from "../api/storedSession";
 import { addDebugSecret, debugLog, describeError, setDebugContext, startDebugLog } from "../debug/debugLog";
 import {
@@ -56,6 +58,17 @@ const quizSrc = ref<string | null>(null);
 
 const pin = ref<string | null>(null);
 const hostToken = ref<string | null>(null);
+// Everything crossing the relay is encrypted with it (sessionCrypto.ts). It
+// is drawn here and reaches the players only through the join link, never
+// through the relay.
+const sessionKey = ref<string | null>(null);
+// The QR code's link, which is also the only way to join: the key is far too
+// long to type.
+const joinUrl = computed(() =>
+  pin.value && sessionKey.value
+    ? joinLink(`${location.origin}${import.meta.env.BASE_URL}`, pin.value, sessionKey.value)
+    : "",
+);
 // The quiz being hosted (hostGame.ts); null while the editor is showing.
 const game = ref<Game | null>(null);
 const status = computed<Status>(() => game.value?.round.phase ?? "setup");
@@ -124,19 +137,23 @@ const previousRanking = computed(() => {
 
 /** A quiz the editor has checked and created a session for: its lobby opens. */
 function hostNewQuiz(quiz: ParsedQuiz, credentials: HostCredentials) {
+  const key = generateSessionKey();
+  addDebugSecret(key);
   pin.value = credentials.pin;
   hostToken.value = credentials.hostToken;
+  sessionKey.value = key;
   game.value = newGame(quiz);
   // A pin just handed out: nobody else can hold it.
   void acquireHostLock(credentials.pin, onTabLost).then((lock) => (hostLock = lock));
-  startHosting(game.value, credentials);
+  startHosting(game.value, credentials, key);
 }
 
 /** Opens the link for `hosted`, which broadcasts it from now on and hands it
  * what its players send. */
-function startHosting(hosted: Game, credentials: HostCredentials, seq?: number) {
+function startHosting(hosted: Game, credentials: HostCredentials, key: string, seq?: number) {
   link = openHostLink({
     ...credentials,
+    codec: encryptedCodec(key, credentials.pin),
     seq,
     snapshot: () => buildSnapshot(hosted),
     onMessage: (message) => handleMessage(hosted, message),
@@ -205,10 +222,11 @@ watchEffect(() => {
 // localStorage until the host closes the quiz. That includes the final
 // screen, which keeps broadcasting after a reload too.
 function persistSession() {
-  if (!pin.value || !hostToken.value || !game.value || !link) return;
+  if (!pin.value || !hostToken.value || !sessionKey.value || !game.value || !link) return;
   saveHostSession({
     pin: pin.value,
     hostToken: hostToken.value,
+    key: sessionKey.value,
     quizSource: quizSource.value,
     quizSrc: quizSrc.value ?? undefined,
     ...toStored(game.value),
@@ -220,9 +238,11 @@ watch(() => game.value && toStored(game.value), persistSession);
 
 // Restored synchronously so a reload never flashes the setup screen; the
 // quiz source itself is re-parsed rather than re-validated with Typst, since
-// it already compiled cleanly when the session was created.
+// it already compiled cleanly when the session was created. A session stored
+// before the payloads were encrypted has no key, and its players none either:
+// it cannot be carried on.
 const restored = loadHostSession();
-if (restored?.hostToken) {
+if (restored?.hostToken && typeof restored.key === "string" && isSessionKey(restored.key)) {
   try {
     const restoredGame = fromStored(parseQuiz(restored.quizSource), restored);
     const restoredLocation = restored.quizSrc ? resolveSource(restored.quizSrc) : null;
@@ -232,9 +252,11 @@ if (restored?.hostToken) {
     void loadQuizImages(restored.quizSource, restoredLocation);
     pin.value = restored.pin;
     hostToken.value = restored.hostToken;
+    sessionKey.value = restored.key;
     restoredSeq = restored.seq ?? 0;
     game.value = restoredGame;
     addDebugSecret(restored.hostToken);
+    addDebugSecret(restored.key);
     debugLog("session restored", {
       pin: restored.pin,
       phase: restored.status,
@@ -246,6 +268,7 @@ if (restored?.hostToken) {
     clearHostSession();
   }
 } else if (restored) {
+  debugLog("stored session unusable", { reason: restored.hostToken ? "no key" : "no host token" });
   clearHostSession();
 }
 
@@ -275,12 +298,12 @@ let detachSound: (() => void) | null = null;
 onMounted(() => {
   // After a reload the browser holds the music back until the next click.
   detachSound = attachSound();
-  if (!game.value || !pin.value || !hostToken.value) return;
-  void hostInThisTab(game.value, { pin: pin.value, hostToken: hostToken.value });
+  if (!game.value || !pin.value || !hostToken.value || !sessionKey.value) return;
+  void hostInThisTab(game.value, { pin: pin.value, hostToken: hostToken.value }, sessionKey.value);
 });
 
 /** Carries on with a restored session, unless another tab is hosting it. */
-async function hostInThisTab(hosted: Game, credentials: HostCredentials) {
+async function hostInThisTab(hosted: Game, credentials: HostCredentials, key: string) {
   const lock = await acquireHostLock(credentials.pin, onTabLost);
   // Ended while this tab was waiting: there is nothing left to host.
   if (game.value !== hosted) return lock?.release();
@@ -291,7 +314,7 @@ async function hostInThisTab(hosted: Game, credentials: HostCredentials) {
     return;
   }
   hostLock = lock;
-  startHosting(hosted, credentials, restoredSeq);
+  startHosting(hosted, credentials, key, restoredSeq);
   persistSession();
 }
 
@@ -449,6 +472,7 @@ function leaveQuiz(farewell?: SessionSnapshot) {
   game.value = null;
   pin.value = null;
   hostToken.value = null;
+  sessionKey.value = null;
   linkStatus.value = { ...IDLE_LINK };
   questionStartedAt.value = 0;
   visits.clear();
@@ -490,10 +514,10 @@ onUnmounted(() => {
       </div>
     </template>
 
-    <template v-else-if="status === 'lobby' && pin">
+    <template v-else-if="status === 'lobby' && joinUrl">
       <div class="host-app__panel">
         <HostLobby
-          :pin="pin"
+          :join-url="joinUrl"
           :players="lobbyPlayers"
           @start="startNextQuestion"
           @end="endQuizNow"

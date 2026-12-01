@@ -1,14 +1,14 @@
 import {
   expect,
   test,
-  type APIRequestContext,
   type Browser,
   type BrowserContext,
   type Page,
   type Route,
 } from "./fixtures";
+import { openMessage, publishAsHost, readLobby, type Lobby } from "./session";
 
-// What a classroom does to a quiz: pupils reload, type the pin by hand,
+// What a classroom does to a quiz: pupils reload, open the link twice,
 // end up in the roster twice, and the teacher's laptop loses its Wi-Fi.
 // The default quiz on the setup screen has two questions, C and B correct.
 
@@ -30,18 +30,17 @@ test.afterEach(async () => {
  * does revealing before everyone has answered when the connection looks
  * troubled, which a slow test machine can make a single broadcast look like.
  * Only the tests of those questions handle them. */
-async function createQuiz(browser: Browser, acceptDialogs = true): Promise<{ host: Page; pin: string }> {
+async function createQuiz(browser: Browser, acceptDialogs = true): Promise<{ host: Page; lobby: Lobby }> {
   const host = await newDevice(browser);
   if (acceptDialogs) host.on("dialog", (dialog) => dialog.accept());
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = (await host.locator(".host-lobby__pin").textContent())!.trim();
-  return { host, pin };
+  return { host, lobby: await readLobby(host) };
 }
 
-async function joinByLink(browser: Browser, pin: string, nickname: string): Promise<Page> {
+async function joinByLink(browser: Browser, lobby: Lobby, nickname: string): Promise<Page> {
   const page = await newDevice(browser);
-  await page.goto(`/?pin=${pin}`);
+  await page.goto(lobby.link);
   await page.getByLabel("Nickname").fill(nickname);
   await page.getByRole("button", { name: "Beitreten" }).click();
   await expect(page.getByRole("heading", { name: `Du bist dabei, ${nickname}!` })).toBeVisible();
@@ -51,16 +50,6 @@ async function joinByLink(browser: Browser, pin: string, nickname: string): Prom
 async function answerOption(page: Page, optionIndex: number) {
   await expect(page.locator(".player-answer-grid__option")).toHaveCount(4);
   await page.locator(".player-answer-grid__option").nth(optionIndex).click();
-}
-
-/** Publishes a snapshot as the host would, with the host's own token. */
-async function publishAsHost(request: APIRequestContext, host: Page, pin: string, snapshot: object) {
-  const { hostToken } = await host.evaluate(() => JSON.parse(localStorage.getItem("math-quiz-host")!));
-  const response = await request.post(`/api/v1/session/${pin}/state`, {
-    headers: { "X-Host-Token": hostToken },
-    data: snapshot,
-  });
-  expect(response.ok()).toBe(true);
 }
 
 /** Cuts the host's broadcasts off and waits until one has failed, which stays
@@ -73,18 +62,14 @@ async function loseBroadcasts(host: Page) {
   await failed;
 }
 
-test("a pin typed by hand survives a reload and a second tab", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-
-  // A laptop cannot scan the QR code: the pupil types the pin.
-  const ada = await newDevice(browser);
-  await ada.goto("/");
-  await ada.getByLabel("Spiel-PIN").fill(pin);
-  await ada.getByLabel("Nickname").fill("Ada");
-  await ada.getByRole("button", { name: "Beitreten" }).click();
-  await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
-  // The address now carries the pin, so a reload knows where to return.
-  await expect(ada).toHaveURL(new RegExp(`\\?pin=${pin}$`));
+test("a join link survives a reload and a second tab", async ({ browser }) => {
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
+  // The key has left the address for storage; the pin stays to find it.
+  await expect(ada).toHaveURL(lobby.address);
+  expect(await ada.evaluate((pin) => localStorage.getItem(`math-quiz-key:${pin}`), lobby.pin)).toBe(
+    JSON.stringify(lobby.key),
+  );
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   await answerOption(ada, 2);
@@ -93,14 +78,16 @@ test("a pin typed by hand survives a reload and a second tab", async ({ browser 
   await ada.reload();
   await expect(ada.locator(".player-app__instruction")).toContainText("Antwort angekommen");
 
-  // A fresh tab on the bare address, and the pin typed again: still the
-  // same player, with the same answer, not a second "Ada (2)".
+  // The link opened again in a fresh tab: still the same player, with the
+  // same answer, not a second "Ada (2)". So is the address without the key.
   const again = await ada.context().newPage();
-  await again.goto("/");
-  await again.getByLabel("Spiel-PIN").fill(pin);
-  await again.getByRole("button", { name: "Beitreten" }).click();
+  await again.goto(lobby.link);
   await expect(again.locator(".player-app__instruction")).toContainText("Antwort angekommen");
   await expect(again.locator(".player-app__nickname")).toHaveText("Ada");
+  const copy = await ada.context().newPage();
+  await copy.goto(lobby.address);
+  await expect(copy.locator(".player-app__instruction")).toContainText("Antwort angekommen");
+  await expect(copy.locator(".player-app__nickname")).toHaveText("Ada");
 
   await host.getByRole("button", { name: "Alle haben geantwortet — Antwort zeigen" }).click();
   await expect(again.locator(".player-app__reveal-correct")).toContainText("+13 Punkte");
@@ -108,15 +95,52 @@ test("a pin typed by hand survives a reload and a second tab", async ({ browser 
   await expect(host.locator(".leaderboard__row")).toHaveCount(1);
 });
 
+test("a player left over from an earlier quiz on the same pin is not resumed", async ({ browser }) => {
+  const { host, lobby } = await createQuiz(browser);
+  // Pins get reused: this device was a player in an earlier quiz that drew
+  // the same one and never finished.
+  const ada = await newDevice(browser);
+  await ada.goto("/");
+  await ada.evaluate(
+    ({ pin }) => {
+      localStorage.setItem(`math-quiz-key:${pin}`, JSON.stringify("A".repeat(43)));
+      localStorage.setItem(
+        `math-quiz-player:${pin}`,
+        JSON.stringify({
+          pin,
+          playerId: "earlierQuizz",
+          playerToken: "earlierQuizz.signature",
+          nickname: "Ada",
+          selectedIndex: null,
+          answeredQuestionIndex: null,
+        }),
+      );
+    },
+    { pin: lobby.pin },
+  );
+
+  await ada.goto(lobby.link);
+  await ada.getByLabel("Nickname").fill("Ada");
+  await ada.getByRole("button", { name: "Beitreten" }).click();
+  await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
+  await expect(host.locator(".host-lobby__name")).toHaveText(["Ada"]);
+  const stored = await ada.evaluate(
+    (pin) => [`math-quiz-key:${pin}`, `math-quiz-player:${pin}`].map((key) => JSON.parse(localStorage.getItem(key)!)),
+    lobby.pin,
+  );
+  expect(stored[0]).toBe(lobby.key);
+  expect(stored[1].playerId).not.toBe("earlierQuizz");
+});
+
 test("an answer that never arrived is not passed off as wrong", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
-  const bo = await joinByLink(browser, pin, "Bo");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
+  const bo = await joinByLink(browser, lobby, "Bo");
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   // Every answer Ada sends is lost on the way.
   await ada.route("**/session/*/message", async (route) => {
-    if (route.request().postDataJSON()?.type === "answer") await route.abort();
+    if ((await openMessage(lobby, route.request())).type === "answer") await route.abort();
     else await route.continue();
   });
   await answerOption(ada, 2);
@@ -131,9 +155,9 @@ test("an answer that never arrived is not passed off as wrong", async ({ browser
 });
 
 test("the reveal asks first while answers cannot arrive", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser, false);
-  const ada = await joinByLink(browser, pin, "Ada");
-  await joinByLink(browser, pin, "Bo");
+  const { host, lobby } = await createQuiz(browser, false);
+  const ada = await joinByLink(browser, lobby, "Ada");
+  await joinByLink(browser, lobby, "Bo");
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   await answerOption(ada, 2);
@@ -166,9 +190,9 @@ test("the reveal asks first while answers cannot arrive", async ({ browser }) =>
 });
 
 test("the reveal asks first while few have answered", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser, false);
-  const ada = await joinByLink(browser, pin, "Ada");
-  await joinByLink(browser, pin, "Bo");
+  const { host, lobby } = await createQuiz(browser, false);
+  const ada = await joinByLink(browser, lobby, "Ada");
+  await joinByLink(browser, lobby, "Bo");
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   await answerOption(ada, 2);
@@ -193,14 +217,14 @@ test("the reveal asks first while few have answered", async ({ browser }) => {
 });
 
 test("a snapshot that arrives out of date is ignored", async ({ browser, request }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   await expect(ada.locator(".player-answer-grid__option")).toHaveCount(4);
 
   // What a stalled connection lets through late: the lobby, long gone.
-  await publishAsHost(request, host, pin, { phase: "lobby", question_index: null, players: [], seq: 1 });
+  await publishAsHost(request, host, lobby, { phase: "lobby", question_index: null, players: [], seq: 1 });
   await ada.waitForTimeout(1500);
   await expect(ada.locator(".player-answer-grid__option")).toHaveCount(4);
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toHaveCount(0);
@@ -211,8 +235,8 @@ test("a snapshot that arrives out of date is ignored", async ({ browser, request
 });
 
 test("pupils are told to wait, not reload, when the teacher drops out", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
 
   // The host page goes away; the relay keeps pinging Ada's stream.
   await host.close();
@@ -222,10 +246,10 @@ test("pupils are told to wait, not reload, when the teacher drops out", async ({
 });
 
 test("the teacher folds a duplicate entry into the one its pupil plays on", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
+  const { host, lobby } = await createQuiz(browser);
   // The same pupil twice, e.g. once in the QR scanner's own browser.
-  const first = await joinByLink(browser, pin, "Ada");
-  const second = await joinByLink(browser, pin, "Ada");
+  const first = await joinByLink(browser, lobby, "Ada");
+  const second = await joinByLink(browser, lobby, "Ada");
   await expect(host.locator(".host-lobby__name")).toHaveText(["Ada", "Ada (2)"]);
 
   await host.getByRole("button", { name: "Frage starten" }).click();
@@ -253,9 +277,9 @@ test("the teacher folds a duplicate entry into the one its pupil plays on", asyn
 });
 
 test("a reload on the reveal of a skipped question shows no old pick", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
-  const bo = await joinByLink(browser, pin, "Bo");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
+  const bo = await joinByLink(browser, lobby, "Bo");
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   await answerOption(ada, 2);
@@ -276,9 +300,9 @@ test("a reload on the reveal of a skipped question shows no old pick", async ({ 
 });
 
 test("a reveal right after a teacher reload asks first", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser, false);
-  const ada = await joinByLink(browser, pin, "Ada");
-  await joinByLink(browser, pin, "Bo");
+  const { host, lobby } = await createQuiz(browser, false);
+  const ada = await joinByLink(browser, lobby, "Ada");
+  await joinByLink(browser, lobby, "Bo");
   await host.getByRole("button", { name: "Frage starten" }).click();
   await expect(ada.locator(".player-answer-grid__option")).toHaveCount(4);
 
@@ -323,8 +347,8 @@ test("a reveal right after a teacher reload asks first", async ({ browser }) => 
 });
 
 test("the quiz can be canceled while broadcasts fail", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser, false);
-  const ada = await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser, false);
+  const ada = await joinByLink(browser, lobby, "Ada");
   await host.getByRole("button", { name: "Frage starten" }).click();
   await expect(ada.locator(".player-answer-grid__option")).toHaveCount(4);
 
@@ -346,8 +370,8 @@ test("the quiz can be canceled while broadcasts fail", async ({ browser }) => {
 });
 
 test("a refused host token stops the retries and says so", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser);
+  await joinByLink(browser, lobby, "Ada");
   const refused = host.locator(".host-app__session-refused");
 
   let attempts = 0;
@@ -378,8 +402,8 @@ test("a refused host token stops the retries and says so", async ({ browser }) =
 });
 
 test("a pupil coming back is not told that the quiz has yet to start", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
   await host.getByRole("button", { name: "Frage starten" }).click();
   await expect(ada.locator(".player-answer-grid__option")).toHaveCount(4);
 
@@ -393,8 +417,8 @@ test("a pupil coming back is not told that the quiz has yet to start", async ({ 
 });
 
 test("a reload of the final screen keeps the rank", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   await answerOption(ada, 2);
@@ -419,13 +443,13 @@ test("a reload of the final screen keeps the rank", async ({ browser }) => {
 
   // Only that tab: another one starts over.
   const other = await ada.context().newPage();
-  await other.goto(`/?pin=${pin}`);
+  await other.goto(lobby.link);
   await expect(other.getByRole("heading", { name: "Einem Quiz beitreten" })).toBeVisible();
 });
 
 test("a second teacher tab stays out of the quiz until it takes over", async ({ browser }) => {
-  const { host, pin } = await createQuiz(browser);
-  const ada = await joinByLink(browser, pin, "Ada");
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada");
 
   const second = await host.context().newPage();
   await second.goto("/create");

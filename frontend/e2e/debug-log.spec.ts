@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
+import { openMessage, readLobby } from "./session";
 
 // The diagnostic log is recorded on every device and leaves it only by hand,
 // via /debug (see src/debug/debugLog.ts). A pupil's log and the teacher's
@@ -32,9 +33,9 @@ test("host and player each keep a log that matches the other's and holds no toke
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = (await host.locator(".host-lobby__pin").textContent())!;
+  const lobby = await readLobby(host);
 
-  await ada.goto(`/?pin=${pin}`);
+  await ada.goto(lobby.link);
   await ada.getByLabel("Nickname").fill("Ada");
   await ada.getByRole("button", { name: "Beitreten" }).click();
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
@@ -46,18 +47,18 @@ test("host and player each keep a log that matches the other's and holds no toke
 
   const { playerId, playerToken } = await ada.evaluate(
     (key) => JSON.parse(localStorage.getItem(key)!),
-    `math-quiz-player:${pin}`,
+    `math-quiz-player:${lobby.pin}`,
   );
   const { hostToken } = await host.evaluate(() => JSON.parse(localStorage.getItem("math-quiz-host")!));
 
   const playerLog = await readDebugPage(ada, "Als Spieler:in", [
-    `pin: ${pin}`,
+    `pin: ${lobby.pin}`,
     `player: ${playerId}`,
     "send type=answer question_index=0 option_index=2",
     "snapshot phase=reveal q=0 listed=true players=1 score=13",
   ]);
   const hostLog = await readDebugPage(host, "Als Lehrperson", [
-    `session created pin=${pin}`,
+    `session created pin=${lobby.pin}`,
     `join player=${playerId}`,
     `answer player=${playerId} q=0 option=2 nth=1`,
     `revealed q=0 answers=1 players=1 correct=${playerId}`,
@@ -65,6 +66,8 @@ test("host and player each keep a log that matches the other's and holds no toke
 
   expect(playerLog).not.toContain(playerToken);
   expect(hostLog).not.toContain(hostToken);
+  expect(playerLog).not.toContain(lobby.key);
+  expect(hostLog).not.toContain(lobby.key);
   // Either may be posted publicly, in a bug report.
   expect(playerLog).not.toContain("Ada");
   expect(hostLog).not.toContain("Ada");
@@ -81,33 +84,35 @@ test("a pupil's reload shows in the teacher's log once, however often its join i
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = (await host.locator(".host-lobby__pin").textContent())!;
+  const lobby = await readLobby(host);
 
-  const joins: { visit?: number }[] = [];
+  // Ada's messages, opened as the host would: the relay only sees them sealed.
+  const sent: Promise<{ type?: string; visit?: number }>[] = [];
   ada.on("request", (request) => {
-    if (request.method() !== "POST" || !request.url().endsWith(`/session/${pin}/message`)) return;
-    const message = request.postDataJSON();
-    if (message?.type === "join") joins.push(message);
+    if (request.method() !== "POST" || !request.url().endsWith(`/session/${lobby.pin}/message`)) return;
+    sent.push(openMessage(lobby, request));
   });
+  const sentJoins = async () => (await Promise.all(sent)).filter((message) => message.type === "join");
 
-  await ada.goto(`/?pin=${pin}`);
+  await ada.goto(lobby.link);
   await ada.getByLabel("Nickname").fill("Ada");
   await ada.getByRole("button", { name: "Beitreten" }).click();
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
   const { playerId } = await ada.evaluate(
     (key) => JSON.parse(localStorage.getItem(key)!),
-    `math-quiz-player:${pin}`,
+    `math-quiz-player:${lobby.pin}`,
   );
 
   await host.getByRole("button", { name: "Frage starten" }).click();
   // During a question only the answer can confirm a join, so the reloaded
   // page keeps re-sending it until Ada answers.
-  const beforeReload = joins.length;
+  const beforeReload = (await sentJoins()).length;
   await ada.reload();
-  await expect.poll(() => joins.length - beforeReload, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(async () => (await sentJoins()).length - beforeReload, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
   await ada.locator(".player-answer-grid__option").nth(2).click();
   await host.getByRole("button", { name: "Alle haben geantwortet — Antwort zeigen" }).click();
 
+  const joins = await sentJoins();
   const firstVisits = new Set(joins.slice(0, beforeReload).map((join) => join.visit));
   const laterVisits = new Set(joins.slice(beforeReload).map((join) => join.visit));
   expect(firstVisits.size).toBe(1);
@@ -135,9 +140,9 @@ test("a pupil finds the copy button on the final screen", async ({ browser }) =>
 
   await host.goto("/create");
   await host.getByRole("button", { name: "Quiz erstellen" }).click();
-  const pin = await host.locator(".host-lobby__pin").textContent();
+  const lobby = await readLobby(host);
 
-  await ada.goto(`/?pin=${pin}`);
+  await ada.goto(lobby.link);
   await ada.getByLabel("Nickname").fill("Ada");
   await ada.getByRole("button", { name: "Beitreten" }).click();
   await expect(ada.getByRole("heading", { name: "Du bist dabei, Ada!" })).toBeVisible();
@@ -148,7 +153,7 @@ test("a pupil finds the copy button on the final screen", async ({ browser }) =>
 
   // The quiz is over, so the log is all that is left of it on the phone.
   const playerLog = await readDebugPage(ada, "Als Spieler:in", ["snapshot phase=finished", "quiz over"]);
-  expect(playerLog).toContain(`pin: ${pin}`);
+  expect(playerLog).toContain(`pin: ${lobby.pin}`);
 
   await hostContext.close();
   await adaContext.close();
