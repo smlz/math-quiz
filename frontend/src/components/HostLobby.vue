@@ -5,7 +5,7 @@ import { debugLog } from "../debug/debugLog";
 import SoundToggle from "./SoundToggle.vue";
 
 const props = defineProps<{
-  /** The only way to join (joinLink.ts): it carries the session key. */
+  /** The only way to join (joinLink, message-relay-client): it carries the session key. */
   joinUrl: string;
   players: { player_id: string; nickname: string }[];
 }>();

@@ -12,6 +12,7 @@
     "test:e2e:all": "playwright test"
   },
   "dependencies": {
+    "message-relay-client": "file:../message-relay-client",
     "qrcode": "^1.5.4",
     "vue": "^3.5.46"
   },

@@ -1,4 +1,4 @@
-import { encryptedCodec, generateSessionKey } from "../src/api/sessionCrypto";
+import { encryptedCodec, generateSessionKey, MESSAGE_CHANNEL } from "message-relay-client";
 import { expect, test } from "./fixtures";
 import { mintPlayer, readLobby, sendAsPlayer } from "./session";
 
@@ -89,7 +89,7 @@ test("host ignores whatever is not encrypted with the session key", async ({ pag
     nickname: "Forged",
   });
   const other = await mintPlayer(request, lobby);
-  const sealedForOther = await lobby.codec.encodeMessage({ type: "join", nickname: "Borrowed" }, other.id);
+  const sealedForOther = await lobby.codec.encode(MESSAGE_CHANNEL, { type: "join", nickname: "Borrowed" }, other.id);
   await request.post(`/api/v1/session/${lobby.pin}/message`, {
     headers: { "X-Player-Token": stranger.token },
     data: sealedForOther,

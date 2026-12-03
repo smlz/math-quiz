@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { joinSession } from "../api/quizClient";
+import { relay } from "../api/relay";
 import { debugLog } from "../debug/debugLog";
 import {
   loadNickname,
@@ -12,7 +12,7 @@ import {
 
 // The only way in is the join link, from the lobby's QR code or sent by the
 // teacher: it carries the key the quiz is encrypted with, far too long to
-// type. PlayerApp has taken both out of the address (joinLink.ts).
+// type. PlayerApp has taken both out of the address (takeJoinLink).
 const { pin, sessionKey } = defineProps<{
   pin: string | null;
   sessionKey: string | null;
@@ -62,7 +62,7 @@ async function join() {
   try {
     // Minting an identity is anonymous; the nickname reaches the host as an
     // ordinary message, retried by PlayerApp until the roster confirms it.
-    const { playerId, playerToken } = await joinSession(pin);
+    const { playerId, playerToken } = await relay.joinSession(pin);
     debugLog("join form creates a new player", { pin, player: playerId });
     saveNickname(trimmedNickname);
     const session: StoredPlayerSession = {

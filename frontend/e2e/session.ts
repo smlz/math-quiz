@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Page, type Request } from "@playwright/test";
-import { encryptedCodec, type PayloadCodec } from "../src/api/sessionCrypto";
+import { encryptedCodec, MESSAGE_CHANNEL, STATE_CHANNEL, type PayloadCodec } from "message-relay-client";
 
 // The lobby's join link is the only way into a quiz, and everything that
 // crosses the relay is encrypted with the key it carries. Tests that play a
@@ -44,7 +44,7 @@ export async function mintPlayer(request: APIRequestContext, lobby: Lobby): Prom
 export async function sendAsPlayer(request: APIRequestContext, lobby: Lobby, player: TestPlayer, payload: object) {
   const response = await request.post(`/api/v1/session/${lobby.pin}/message`, {
     headers: { "X-Player-Token": player.token },
-    data: await lobby.codec.encodeMessage(payload, player.id),
+    data: await lobby.codec.encode(MESSAGE_CHANNEL, payload, player.id),
   });
   expect(response.ok()).toBe(true);
 }
@@ -53,7 +53,7 @@ export async function sendAsPlayer(request: APIRequestContext, lobby: Lobby, pla
  * wire it is sealed. */
 export async function openMessage(lobby: Lobby, request: Request): Promise<{ type?: string; visit?: number }> {
   const sender = request.headers()["x-player-token"].split(".")[0];
-  return (await lobby.codec.decodeMessage(request.postDataJSON(), sender)) as { type?: string; visit?: number };
+  return (await lobby.codec.decode(MESSAGE_CHANNEL, request.postDataJSON(), sender)) as { type?: string; visit?: number };
 }
 
 /** Publishes `snapshot` with the host's own token, encrypted as the host page
@@ -62,7 +62,7 @@ export async function publishAsHost(request: APIRequestContext, host: Page, lobb
   const { hostToken } = await host.evaluate(() => JSON.parse(localStorage.getItem("math-quiz-host")!));
   const response = await request.post(`/api/v1/session/${lobby.pin}/state`, {
     headers: { "X-Host-Token": hostToken },
-    data: await lobby.codec.encodeState(snapshot),
+    data: await lobby.codec.encode(STATE_CHANNEL, snapshot),
   });
   expect(response.ok()).toBe(true);
 }

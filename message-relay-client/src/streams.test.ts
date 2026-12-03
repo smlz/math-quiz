@@ -1,81 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { plainCodec, type PayloadCodec } from "./codec";
+import { noLog } from "./log";
+import { isNewerState } from "./seq";
 import {
-  isNewerSnapshot,
-  rankForScore,
   reportAfterGrace,
-  revealOutcome,
   SILENT_AFTER_MS,
   subscribeToMessages,
   subscribeToState,
   type ConnectionStatus,
   type IncomingMessage,
-  type SessionSnapshot,
-} from "./quizClient";
-import { plainCodec, type PayloadCodec } from "./sessionCrypto";
+} from "./streams";
 
-describe("rankForScore", () => {
-  const scores = [36, 22, 22, 10, 0];
+const context = { baseUrl: "/api/v1", log: noLog };
 
-  it("ranks the top score first", () => {
-    expect(rankForScore(scores, 36)).toBe(1);
+interface State {
+  phase: string;
+  seq?: number;
+}
+
+describe("isNewerState", () => {
+  it("takes only a state numbered above the last one applied", () => {
+    expect(isNewerState({ seq: 11 }, 10)).toBe(true);
+    expect(isNewerState({ seq: 10 }, 10)).toBe(false);
+    expect(isNewerState({ seq: 9 }, 10)).toBe(false);
   });
 
-  it("gives tied players the same rank and skips the next one", () => {
-    expect(rankForScore(scores, 22)).toBe(2);
-    expect(rankForScore(scores, 10)).toBe(4);
-  });
-
-  it("ranks everyone first when all are tied", () => {
-    expect(rankForScore([10, 10, 10], 10)).toBe(1);
-  });
-});
-
-describe("isNewerSnapshot", () => {
-  const snapshot = (seq?: number): SessionSnapshot => ({ phase: "lobby", question_index: null, players: [], seq });
-
-  it("takes only a snapshot numbered above the last one applied", () => {
-    expect(isNewerSnapshot(snapshot(11), 10)).toBe(true);
-    expect(isNewerSnapshot(snapshot(10), 10)).toBe(false);
-    expect(isNewerSnapshot(snapshot(9), 10)).toBe(false);
-  });
-
-  it("takes an unnumbered snapshot from an older host page", () => {
-    expect(isNewerSnapshot(snapshot(), 10)).toBe(true);
-  });
-});
-
-describe("revealOutcome", () => {
-  const reveal = (players: string[], answered?: string[]): SessionSnapshot => ({
-    phase: "reveal",
-    question_index: 0,
-    players,
-    correct_index: 2,
-    answered,
-  });
-
-  it("is correct for a player on the list of correct answers", () => {
-    expect(revealOutcome(reveal(["ada"], ["ada"]), "ada", 2)).toBe("correct");
-  });
-
-  it("is wrong for an answer the host got", () => {
-    expect(revealOutcome(reveal([], ["ada"]), "ada", 0)).toBe("wrong");
-    // Even if this device has forgotten its pick.
-    expect(revealOutcome(reveal([], ["ada"]), "ada", null)).toBe("wrong");
-  });
-
-  it("is lost for a pick the host never got, right or wrong", () => {
-    expect(revealOutcome(reveal([], []), "ada", 2)).toBe("lost");
-    expect(revealOutcome(reveal([], []), "ada", 0)).toBe("lost");
-  });
-
-  it("is none without a pick", () => {
-    expect(revealOutcome(reveal([], []), "ada", null)).toBe("none");
-  });
-
-  it("only calls a right pick lost when the host does not say who answered", () => {
-    expect(revealOutcome(reveal([]), "ada", 2)).toBe("lost");
-    expect(revealOutcome(reveal([]), "ada", 0)).toBe("wrong");
-    expect(revealOutcome(reveal([]), "ada", null)).toBe("none");
+  it("takes an unnumbered state from an older host page", () => {
+    expect(isNewerState({}, 10)).toBe(true);
   });
 });
 
@@ -120,7 +71,7 @@ class FakeEventSource {
 }
 
 describe("subscribeToState", () => {
-  let snapshots: SessionSnapshot[];
+  let states: State[];
   let pings: number;
   let unreadable: number;
   let statuses: ConnectionStatus[];
@@ -129,8 +80,8 @@ describe("subscribeToState", () => {
 
   function subscribe(codec: PayloadCodec) {
     stop?.();
-    stop = subscribeToState("123456", codec, {
-      snapshot: (snapshot) => snapshots.push(snapshot),
+    stop = subscribeToState<State>(context, "123456", codec, {
+      state: (state) => states.push(state),
       status: (status) => statuses.push(status),
       ping: () => pings++,
       unreadable: () => unreadable++,
@@ -142,7 +93,7 @@ describe("subscribeToState", () => {
     vi.useFakeTimers();
     vi.stubGlobal("EventSource", FakeEventSource);
     FakeEventSource.instances = [];
-    snapshots = [];
+    states = [];
     pings = 0;
     unreadable = 0;
     statuses = [];
@@ -155,55 +106,59 @@ describe("subscribeToState", () => {
     vi.useRealTimers();
   });
 
-  it("passes snapshots and pings on", async () => {
-    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
+  it("reads the session's state stream", () => {
+    expect(latest().url).toBe("/api/v1/session/123456/state_stream");
+  });
+
+  it("passes states and pings on", async () => {
+    latest().emit("state", { phase: "lobby" });
     latest().emit("ping", {});
     await vi.advanceTimersByTimeAsync(0);
-    expect(snapshots).toHaveLength(1);
+    expect(states).toHaveLength(1);
     expect(pings).toBe(1);
   });
 
-  it("passes snapshots on in the order they arrived, however long each takes to decode", async () => {
+  it("passes states on in the order they arrived, however long each takes to decode", async () => {
     subscribe({
       ...plainCodec,
-      decodeState: async (data) => {
-        await new Promise((resolve) => setTimeout(resolve, (data as SessionSnapshot).seq === 1 ? 50 : 0));
+      decode: async (_channel, data) => {
+        await new Promise((resolve) => setTimeout(resolve, (data as State).seq === 1 ? 50 : 0));
         return data;
       },
     });
-    latest().emit("state", { phase: "lobby", question_index: null, players: [], seq: 1 });
-    latest().emit("state", { phase: "lobby", question_index: null, players: [], seq: 2 });
+    latest().emit("state", { phase: "lobby", seq: 1 });
+    latest().emit("state", { phase: "lobby", seq: 2 });
     await vi.advanceTimersByTimeAsync(100);
-    expect(snapshots.map((snapshot) => snapshot.seq)).toEqual([1, 2]);
+    expect(states.map((state) => state.seq)).toEqual([1, 2]);
   });
 
-  it("goes on passing snapshots on after a handler threw", async () => {
+  it("goes on passing states on after a handler threw", async () => {
     stop();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     let calls = 0;
-    stop = subscribeToState("123456", plainCodec, {
-      snapshot: () => {
+    stop = subscribeToState(context, "123456", plainCodec, {
+      state: () => {
         if (++calls === 1) throw new Error("handler bug");
       },
     });
-    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
-    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
+    latest().emit("state", { phase: "lobby" });
+    latest().emit("state", { phase: "lobby" });
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toBe(2);
     expect(error).toHaveBeenCalledOnce();
     error.mockRestore();
   });
 
-  it("reports a snapshot it cannot decode instead of passing it on", async () => {
+  it("reports a state it cannot decode instead of passing it on", async () => {
     subscribe({
       ...plainCodec,
-      decodeState: async () => {
+      decode: async () => {
         throw new Error("wrong key");
       },
     });
-    latest().emit("state", { phase: "lobby", question_index: null, players: [] });
+    latest().emit("state", { phase: "lobby" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(snapshots).toEqual([]);
+    expect(states).toEqual([]);
     expect(unreadable).toBe(1);
   });
 
@@ -333,17 +288,17 @@ data: ${JSON.stringify(message)}
   });
 
   it("passes messages on in the order they arrived, however long each takes to decode", async () => {
-    // The host scores answers in the order it receives them.
+    // A host may score answers in the order it receives them.
     stubInbox({ player_id: "ada", payload: { slow: true } }, { player_id: "bo", payload: { slow: false } });
     const slowFirst: PayloadCodec = {
       ...plainCodec,
-      decodeMessage: async (data) => {
+      decode: async (_channel, data) => {
         if ((data as { slow: boolean }).slow) await new Promise((resolve) => setTimeout(resolve, 50));
         return data;
       },
     };
-    const received: IncomingMessage[] = [];
-    const stop = subscribeToMessages("123456", "token", slowFirst, (message) => received.push(message));
+    const received: IncomingMessage<unknown>[] = [];
+    const stop = subscribeToMessages(context, "123456", "token", slowFirst, (message) => received.push(message));
     await vi.waitFor(() => expect(received).toHaveLength(2));
     stop();
     expect(received.map((message) => message.player_id)).toEqual(["ada", "bo"]);
@@ -353,13 +308,13 @@ data: ${JSON.stringify(message)}
     stubInbox({ player_id: "eve", payload: { forged: true } }, { player_id: "bo", payload: { forged: false } });
     const codec: PayloadCodec = {
       ...plainCodec,
-      decodeMessage: async (data) => {
+      decode: async (_channel, data) => {
         if ((data as { forged: boolean }).forged) throw new Error("wrong key");
         return data;
       },
     };
-    const received: IncomingMessage[] = [];
-    const stop = subscribeToMessages("123456", "token", codec, (message) => received.push(message));
+    const received: IncomingMessage<unknown>[] = [];
+    const stop = subscribeToMessages(context, "123456", "token", codec, (message) => received.push(message));
     await vi.waitFor(() => expect(received).toHaveLength(1));
     stop();
     expect(received[0].player_id).toBe("bo");

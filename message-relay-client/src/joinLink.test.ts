@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { joinLink, readJoinLink, takeJoinLink, type KeyStore } from "./joinLink";
-import { generateSessionKey } from "./sessionCrypto";
+import { generateSessionKey } from "./codec";
 
 const address = (link: string) => {
   const url = new URL(link);

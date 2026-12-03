@@ -1,5 +1,4 @@
-import { joinLink } from "../src/api/joinLink";
-import { generateSessionKey } from "../src/api/sessionCrypto";
+import { generateSessionKey, joinLink } from "message-relay-client";
 import { expect, test } from "./fixtures";
 
 // Players get the site root, the host lives at /create (SPEC.md §8).

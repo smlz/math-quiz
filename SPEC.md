@@ -384,7 +384,7 @@ Identity:
   than by anything in the request body, so one player cannot send a message
   as another.
 
-End-to-end encryption (`frontend/src/api/sessionCrypto.ts`):
+End-to-end encryption (`message-relay-client/src/codec.ts`):
 
 - Every payload on both streams is encrypted by its sender and decrypted by
   its receivers. The relay forwards ciphertext, and so does Cloudflare,
@@ -791,12 +791,16 @@ purges the whole map.
   player's buttons show only the label letter, never option content
   (§4.1). The color/label mapping never changes between questions or
   sessions.
-- Shared SSE client (`frontend/src/api/quizClient.ts`) holding the snapshot
-  and message contracts, the heartbeat/staleness constants, and the scoring
-  function both roles run. It encodes and decodes every payload with a codec
-  from `frontend/src/api/sessionCrypto.ts` (§4.2); `frontend/src/api/joinLink.ts`
-  builds and reads the join link, and moves its key from the address into
-  storage.
+- Relay client (`message-relay-client/`, a package of its own that knows
+  nothing about quizzes): the SSE transport and timing constants
+  (`client.ts`, `streams.ts`), the host's link (`hostLink.ts`: heartbeat,
+  throttled broadcasts, inbox) and the player's (`participantLink.ts`:
+  re-sending until a snapshot confirms, out-of-date snapshots, overdue
+  detection), the codecs (`codec.ts`, §4.2), the join link (`joinLink.ts`)
+  and the one-hosting-tab lock (`tabLock.ts`). `frontend/src/api/relay.ts`
+  binds it to the relay's address and the debug log.
+- Shared quiz code (`frontend/src/quiz/contract.ts`): the snapshot and
+  message contracts and the scoring function both roles run.
 
 ## 9. Non-functional requirements
 

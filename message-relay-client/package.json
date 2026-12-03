@@ -1,0 +1,19 @@
+{
+  "name": "message-relay-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser client for the stateless message relay: one host broadcasts its state to many participants, who send messages back.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.2",
+    "vitest": "^5.1.0"
+  }
+}

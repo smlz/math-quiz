@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PlayerMessage } from "../api/quizClient";
+import type { PlayerMessage } from "./contract";
 import {
   afterReveal,
   answerCounts,

@@ -13,7 +13,7 @@
 // the wrong phase -- a second click on a button already on its way out --
 // returns false and changes nothing.
 
-import { pointsForReveal, rankForScore, type PlayerMessage, type SessionSnapshot } from "../api/quizClient";
+import { pointsForReveal, rankForScore, type PlayerMessage, type SessionSnapshot } from "./contract";
 import type { StoredHostSession } from "../api/storedSession";
 import { cleanNickname } from "./nickname";
 import { latestPlayedQuestion, mergePlayers, missedLatestQuestion, type LastSeen, type PlayerRow } from "./roster";

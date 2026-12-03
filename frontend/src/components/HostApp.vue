@@ -1,12 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
-import { answersAtRisk, IDLE_LINK, openHostLink, type HostLink, type LinkStatus } from "../api/hostLink";
-import { acquireHostLock, type HostLock } from "../api/hostLock";
-import { joinLink } from "../api/joinLink";
-import type { HostCredentials, IncomingMessage, Phase, SessionSnapshot } from "../api/quizClient";
-import { encryptedCodec, generateSessionKey, isSessionKey } from "../api/sessionCrypto";
+import {
+  encryptedCodec,
+  generateSessionKey,
+  IDLE_LINK,
+  isSessionKey,
+  joinLink,
+  messagesAtRisk,
+  openHostLink,
+  type HostCredentials,
+  type HostLink,
+  type LinkStatus,
+  type TabLock,
+} from "message-relay-client";
+import { acquireHostLock, relay } from "../api/relay";
 import { clearHostSession, loadHostSession, saveHostSession } from "../api/storedSession";
 import { addDebugSecret, debugLog, describeError, setDebugContext, startDebugLog } from "../debug/debugLog";
+import {
+  describeSnapshot,
+  type IncomingMessage,
+  type Phase,
+  type PlayerMessage,
+  type SessionSnapshot,
+} from "../quiz/contract";
 import {
   afterReveal,
   answerCounts,
@@ -58,7 +74,7 @@ const quizSrc = ref<string | null>(null);
 
 const pin = ref<string | null>(null);
 const hostToken = ref<string | null>(null);
-// Everything crossing the relay is encrypted with it (sessionCrypto.ts). It
+// Everything crossing the relay is encrypted with it (encryptedCodec). It
 // is drawn here and reaches the players only through the join link, never
 // through the relay.
 const sessionKey = ref<string | null>(null);
@@ -72,11 +88,11 @@ const joinUrl = computed(() =>
 // The quiz being hosted (hostGame.ts); null while the editor is showing.
 const game = ref<Game | null>(null);
 const status = computed<Status>(() => game.value?.round.phase ?? "setup");
-// The connection to the relay while this tab hosts the quiz (hostLink.ts).
-// Only one tab hosts a quiz (hostLock.ts): any other stays silent, neither
+// The connection to the relay while this tab hosts the quiz (openHostLink).
+// Only one tab hosts a quiz (acquireHostLock): any other stays silent, neither
 // broadcasting nor storing anything, so it has no link.
-let link: HostLink | null = null;
-let hostLock: HostLock | null = null;
+let link: HostLink<SessionSnapshot> | null = null;
+let hostLock: TabLock | null = null;
 const linkStatus = ref<LinkStatus>({ ...IDLE_LINK });
 const otherTabHosts = ref(false);
 // The number of the latest snapshot sent before this page was reloaded.
@@ -107,7 +123,7 @@ const answeredCount = computed(() => {
 const allAnswered = computed(() => playerCount.value > 0 && answeredCount.value >= playerCount.value);
 // Answers still on their way could be lost by revealing now.
 const revealAtRisk = computed(
-  () => answersAtRisk(linkStatus.value, questionStartedAt.value) && !allAnswered.value,
+  () => messagesAtRisk(linkStatus.value, questionStartedAt.value) && !allAnswered.value,
 );
 
 const answerButtonLabel = computed(() =>
@@ -151,13 +167,15 @@ function hostNewQuiz(quiz: ParsedQuiz, credentials: HostCredentials) {
 /** Opens the link for `hosted`, which broadcasts it from now on and hands it
  * what its players send. */
 function startHosting(hosted: Game, credentials: HostCredentials, key: string, seq?: number) {
-  link = openHostLink({
+  link = openHostLink<SessionSnapshot, PlayerMessage>({
+    client: relay,
     ...credentials,
     codec: encryptedCodec(key, credentials.pin),
     seq,
     snapshot: () => buildSnapshot(hosted),
     onMessage: (message) => handleMessage(hosted, message),
     onStatus: (next) => (linkStatus.value = next),
+    describe: describeSnapshot,
   });
 }
 
@@ -376,7 +394,7 @@ function mayReveal(current: Game): boolean {
   const everyone = joined > 0 && answered >= joined;
   // While answers cannot reach this page, revealing would score the ones
   // still on their way as no answer at all. It stays the teacher's call.
-  if (!everyone && answersAtRisk(linkStatus.value, questionStartedAt.value)) {
+  if (!everyone && messagesAtRisk(linkStatus.value, questionStartedAt.value)) {
     const go = window.confirm(
       "Die Verbindung ist gerade unterbrochen. Antworten, die noch unterwegs sind, würden nicht mehr gezählt. Trotzdem die Antwort zeigen?",
     );
@@ -446,7 +464,7 @@ function closeQuiz() {
  * host straight back to the editor -- there is nothing to show a rank for. */
 function endQuizNow() {
   if (!game.value) return;
-  const unreachable = linkStatus.value.refused || answersAtRisk(linkStatus.value, questionStartedAt.value);
+  const unreachable = linkStatus.value.refused || messagesAtRisk(linkStatus.value, questionStartedAt.value);
   const question =
     "Quiz jetzt beenden? Alle Spieler:innen werden entfernt." +
     (unreachable ? " Die Verbindung ist gerade unterbrochen, darum erfahren sie vielleicht nichts davon." : "");

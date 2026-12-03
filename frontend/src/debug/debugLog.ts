@@ -15,6 +15,10 @@
 // in storedSession.ts are deleted exactly when a quiz ends. It is a ring
 // buffer, and entries older than a day are dropped when a page starts.
 
+import { describeError } from "message-relay-client";
+
+export { describeError };
+
 export type DebugRole = "host" | "player";
 
 interface Entry {
@@ -170,16 +174,6 @@ function formatDetails(details: Record<string, unknown>): string {
       return `${key}=${/[\s"=]/.test(text) || text === "" ? JSON.stringify(text) : text}`;
     })
     .join(" ");
-}
-
-export function describeError(error: unknown): string {
-  if (error instanceof Error) return `${error.name}: ${error.message}`;
-  if (typeof error === "string") return error;
-  try {
-    return JSON.stringify(error);
-  } catch {
-    return String(error);
-  }
 }
 
 /** Like describeError, followed by the innermost frames of where it was

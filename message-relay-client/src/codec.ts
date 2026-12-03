@@ -1,50 +1,55 @@
-// End-to-end encryption of what crosses the relay (SPEC.md §4.2).
+// End-to-end encryption of what crosses the relay.
 //
 // The relay forwards opaque JSON objects and never looks inside, so whether
-// they are encrypted is up to the app alone: it hands the transport in
-// quizClient.ts a codec -- `plainCodec`, which sends every payload as it is,
-// or one made by `encryptedCodec`, which seals each of them for the session's
-// participants. The relay needs no change either way.
+// they are encrypted is up to the app alone: it hands the transport a codec --
+// `plainCodec`, which sends every payload as it is, or one made by
+// `encryptedCodec`, which seals each of them for the session's participants.
+// The relay needs no change either way.
 //
 // The session key is 256 random bits, drawn by the host's browser and handed
-// to the players in the join link's fragment (`#key=...`), which browsers
-// never send to any server: neither the relay nor the server delivering the
-// page ever sees it. Everyone in the session shares the one key. That suits
-// the broadcast, which tells every player the same, and it is enough for the
-// players' messages too, since the relay lets only the host read those.
+// to the participants in the join link's fragment (`#key=...`, see
+// joinLink.ts), which browsers never send to any server: neither the relay
+// nor the server delivering the page ever sees it. Everyone in the session
+// shares the one key. That suits a broadcast, which tells every participant
+// the same, and it is enough for their messages too, as long as the relay
+// lets only the host read those.
 //
-// Each direction gets its own AES-256-GCM key, derived from the session key
-// with HKDF, so a player's message can never pass for a snapshot. A message
-// also authenticates the id of its sender: the relay attributes every message
-// to the token it came with, and must not be able to pass one player's
-// message off as another's. Replays need no defense of their own: a stale
-// snapshot is recognized by its number and a repeated message is deduplicated
-// by the host, just as without encryption.
+// Every channel -- a direction of traffic, such as the host's state or the
+// participants' messages -- gets its own AES-256-GCM key, derived from the
+// session key with HKDF, so a payload sealed for one channel can never pass
+// for one of another. A payload with a sender also authenticates the sender's
+// id: the relay attributes every message to the token it came with, and must
+// not be able to pass one participant's message off as another's. Replays
+// need no defense of their own: a stale state is recognized by its number and
+// a repeated message is deduplicated by the host, just as without encryption.
 //
 // The plaintext is padded to a multiple of PAD_BYTES, so that the length of
-// a join does not give away the length of the nickname.
+// a payload does not give away the length of what is in it, a name say.
 //
-// Nothing here may need more of the browser than WebCrypto: the e2e tests
-// encrypt with it from Node.
+// Nothing here may need more of the browser than WebCrypto: tests encrypt
+// with it from Node.
 
 /** How payloads cross the relay. The transport encodes everything it sends
  * and decodes everything it receives with the session's codec. */
 export interface PayloadCodec {
-  encodeState(state: object): Promise<object>;
-  /** Rejects anything not encoded with this session's codec. */
-  decodeState(data: unknown): Promise<unknown>;
-  /** `senderId`: the player id the relay will attribute the message to. */
-  encodeMessage(message: object, senderId: string): Promise<object>;
-  /** Rejects anything not encoded with this session's codec by `senderId`. */
-  decodeMessage(data: unknown, senderId: string): Promise<unknown>;
+  /** `channel`: which kind of traffic this is, e.g. STATE_CHANNEL. `senderId`:
+   * who the relay will attribute the payload to, if it attributes it to
+   * anyone. */
+  encode(channel: string, payload: object, senderId?: string): Promise<object>;
+  /** Rejects anything not encoded with this session's codec, for `channel`,
+   * by `senderId`. */
+  decode(channel: string, data: unknown, senderId?: string): Promise<unknown>;
 }
+
+/** What the host broadcasts to every participant. */
+export const STATE_CHANNEL = "state";
+/** What a participant sends to the host. */
+export const MESSAGE_CHANNEL = "message";
 
 /** Sends every payload as it is: for an app that encrypts nothing. */
 export const plainCodec: PayloadCodec = {
-  encodeState: async (state) => state,
-  decodeState: async (data) => data,
-  encodeMessage: async (message) => message,
-  decodeMessage: async (data) => data,
+  encode: async (_channel, payload) => payload,
+  decode: async (_channel, data) => data,
 };
 
 /** What the relay sees of an encrypted payload. */
@@ -80,32 +85,34 @@ export function isSessionKey(value: string): boolean {
  * the session `sessionId` -- the pin the relay addresses it by. */
 export function encryptedCodec(sessionKey: string, sessionId: string): PayloadCodec {
   if (!isSessionKey(sessionKey)) throw new Error("Not a session key");
-  const keys = deriveKeys(fromBase64Url(sessionKey));
+  const root = crypto.subtle.importKey("raw", fromBase64Url(sessionKey), "HKDF", false, ["deriveKey"]);
   // Every use awaits it and fails in turn; this only keeps a failure (no
   // WebCrypto outside a secure context) from also going unhandled.
-  keys.catch(() => {});
-  const forState = sessionId;
-  const forMessage = (senderId: string) => `${sessionId}/${senderId}`;
+  root.catch(() => {});
+  const keys = new Map<string, Promise<CryptoKey>>();
+  const keyFor = (channel: string) => {
+    let key = keys.get(channel);
+    if (!key) {
+      key = root.then((rootKey) => deriveKey(rootKey, channel));
+      keys.set(channel, key);
+    }
+    return key;
+  };
+  const boundTo = (senderId?: string) => (senderId === undefined ? sessionId : `${sessionId}/${senderId}`);
   return {
-    encodeState: async (state) => seal((await keys).state, state, forState),
-    decodeState: async (data) => open((await keys).state, data, forState),
-    encodeMessage: async (message, senderId) => seal((await keys).message, message, forMessage(senderId)),
-    decodeMessage: async (data, senderId) => open((await keys).message, data, forMessage(senderId)),
+    encode: async (channel, payload, senderId) => seal(await keyFor(channel), payload, boundTo(senderId)),
+    decode: async (channel, data, senderId) => open(await keyFor(channel), data, boundTo(senderId)),
   };
 }
 
-async function deriveKeys(sessionKey: Uint8Array<ArrayBuffer>) {
-  const root = await crypto.subtle.importKey("raw", sessionKey, "HKDF", false, ["deriveKey"]);
-  const derive = (direction: string) =>
-    crypto.subtle.deriveKey(
-      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(`relay e2e v1 ${direction}`) },
-      root,
-      { name: "AES-GCM", length: 256 },
-      false,
-      ["encrypt", "decrypt"],
-    );
-  const [state, message] = await Promise.all([derive("state"), derive("message")]);
-  return { state, message };
+function deriveKey(root: CryptoKey, channel: string): Promise<CryptoKey> {
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: encoder.encode(`relay e2e v1 ${channel}`) },
+    root,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
 }
 
 async function seal(key: CryptoKey, value: object, additionalData: string): Promise<Envelope> {

@@ -6,7 +6,7 @@
 // that opened the link in its own browser with its own storage. Nothing
 // links the two ids, so the teacher has to; these functions do the sums.
 
-import { pointsForReveal } from "../api/quizClient";
+import { pointsForReveal } from "./contract";
 
 /** The question index a player was last heard from at: their latest answer,
  * or when they joined (-1 in the lobby). */

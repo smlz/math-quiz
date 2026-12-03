@@ -32,7 +32,7 @@ export interface StoredPlayerSession {
 export interface StoredHostSession {
   pin: string;
   hostToken: string;
-  /** The session key (sessionCrypto.ts). Absent in entries written before
+  /** The session key (encryptedCodec, message-relay-client). Absent in entries written before
    * the payloads were encrypted, which cannot be carried on. */
   key: string;
   quizSource: string;
@@ -99,8 +99,8 @@ export function clearPlayerSession(pin: string): void {
   localStorage.removeItem(PLAYER_KEY_PREFIX + pin);
 }
 
-/** The session key (sessionCrypto.ts) of the quiz on `pin`, as the join link
- * brought it (joinLink.ts). */
+/** The session key (encryptedCodec, message-relay-client) of the quiz on
+ * `pin`, as the join link brought it (takeJoinLink). */
 export function loadSessionKey(pin: string): string | null {
   const key = read<unknown>(SESSION_KEY_PREFIX + pin);
   return typeof key === "string" ? key : null;

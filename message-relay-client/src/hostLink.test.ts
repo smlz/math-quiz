@@ -1,26 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { answersAtRisk, IDLE_LINK, openHostLink, type HostLink, type LinkStatus } from "./hostLink";
-import {
-  endSession,
-  publishState,
-  subscribeToMessages,
-  RelayError,
-  type ConnectionStatus,
-  type IncomingMessage,
-  type SessionSnapshot,
-} from "./quizClient";
-import { plainCodec } from "./sessionCrypto";
+import { RelayError, type RelayClient } from "./client";
+import { plainCodec } from "./codec";
+import { IDLE_LINK, messagesAtRisk, openHostLink, type HostLink, type LinkStatus } from "./hostLink";
+import { noLog } from "./log";
+import type { ConnectionStatus, IncomingMessage } from "./streams";
 
-vi.mock("./quizClient", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./quizClient")>()),
-  publishState: vi.fn(),
-  subscribeToMessages: vi.fn(),
-  endSession: vi.fn(),
-}));
+interface Snapshot {
+  phase: string;
+  question_index: number | null;
+  players: string[];
+  seq?: number;
+}
+
+type Join = { type: "join"; nickname: string };
 
 /** The inbox HostLink reads, standing in for the relay's message stream. */
 interface FakeInbox {
-  message: (message: IncomingMessage) => void;
+  message: (message: IncomingMessage<Join>) => void;
   status: (status: ConnectionStatus) => void;
   refuse: () => void;
   closed: boolean;
@@ -28,19 +24,20 @@ interface FakeInbox {
 
 /** A publish that has not been answered yet. */
 interface PendingPublish {
-  snapshot: SessionSnapshot;
+  snapshot: Snapshot;
   succeed: () => void;
   fail: (error: Error) => void;
 }
 
 let inbox: FakeInbox;
 let pending: PendingPublish[];
-let sent: SessionSnapshot[];
+let sent: Snapshot[];
 let released: number;
 let statuses: LinkStatus[];
-let messages: IncomingMessage[];
-let phase: SessionSnapshot["phase"];
-let link: HostLink;
+let messages: IncomingMessage<Join>[];
+let phase: string;
+let link: HostLink<Snapshot>;
+let client: RelayClient;
 
 const status = () => statuses.at(-1) ?? IDLE_LINK;
 /** Answers every publish under way, and lets the link react. */
@@ -50,7 +47,8 @@ async function answerAll() {
 }
 
 function open(seq?: number) {
-  link = openHostLink({
+  link = openHostLink<Snapshot, Join>({
+    client,
     pin: "123456",
     hostToken: "secret",
     codec: plainCodec,
@@ -69,20 +67,42 @@ beforeEach(() => {
   statuses = [];
   messages = [];
   phase = "lobby";
-  vi.mocked(publishState).mockImplementation((_pin, _token, _codec, snapshot, signal) => {
-    sent.push(snapshot);
-    return new Promise((resolve, reject) => {
-      pending.push({ snapshot, succeed: () => resolve({ ok: true }), fail: reject });
-      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-    });
-  });
-  vi.mocked(subscribeToMessages).mockImplementation((_pin, _token, _codec, onMessage, onStatus, onRefused) => {
-    inbox = { message: onMessage, status: onStatus!, refuse: onRefused!, closed: false };
-    return () => (inbox.closed = true);
-  });
-  vi.mocked(endSession).mockImplementation(async () => {
-    released++;
-  });
+  const unused = () => {
+    throw new Error("not used by a host link");
+  };
+  client = {
+    log: noLog,
+    createSession: unused,
+    joinSession: unused,
+    subscribeToState: unused,
+    sendMessage: unused,
+    publishState: (_pin, _token, _codec, snapshot, signal) => {
+      sent.push(snapshot as Snapshot);
+      return new Promise((resolve, reject) => {
+        pending.push({ snapshot: snapshot as Snapshot, succeed: () => resolve({ ok: true }), fail: reject });
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      });
+    },
+    subscribeToMessages: <M>(
+      _pin: string,
+      _token: string,
+      _codec: unknown,
+      onMessage: (message: IncomingMessage<M>) => void,
+      onStatus?: (status: ConnectionStatus) => void,
+      onRefused?: () => void,
+    ) => {
+      inbox = {
+        message: onMessage as unknown as FakeInbox["message"],
+        status: onStatus!,
+        refuse: onRefused!,
+        closed: false,
+      };
+      return () => (inbox.closed = true);
+    },
+    endSession: async () => {
+      released++;
+    },
+  };
 });
 
 afterEach(() => {
@@ -145,7 +165,7 @@ describe("broadcasting", () => {
     pending.shift()!.fail(new Error("offline"));
     await vi.advanceTimersByTimeAsync(0);
     expect(status()).toMatchObject({ broadcast: "reconnecting", down: false });
-    expect(answersAtRisk(status(), Infinity)).toBe(true);
+    expect(messagesAtRisk(status(), Infinity)).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
     expect(sent).toHaveLength(2);
     pending.shift()!.fail(new Error("offline"));
@@ -170,7 +190,7 @@ describe("broadcasting", () => {
 describe("the inbox", () => {
   it("passes messages on", () => {
     open();
-    const message: IncomingMessage = { player_id: "ada", payload: { type: "join", nickname: "Ada" } };
+    const message: IncomingMessage<Join> = { player_id: "ada", payload: { type: "join", nickname: "Ada" } };
     inbox.message(message);
     expect(messages).toEqual([message]);
   });
@@ -182,12 +202,12 @@ describe("the inbox", () => {
     const openedAt = Date.now();
     inbox.status("open");
     expect(status()).toMatchObject({ inbox: "open", inboxBackAt: openedAt });
-    expect(answersAtRisk(status(), openedAt - 1)).toBe(true);
+    expect(messagesAtRisk(status(), openedAt - 1)).toBe(true);
     // A question started after it has lost nothing to the outage.
-    expect(answersAtRisk(status(), openedAt + 1)).toBe(false);
+    expect(messagesAtRisk(status(), openedAt + 1)).toBe(false);
     await vi.advanceTimersByTimeAsync(3000);
     expect(status().inboxBackAt).toBeNull();
-    expect(answersAtRisk(status(), 0)).toBe(false);
+    expect(messagesAtRisk(status(), 0)).toBe(false);
   });
 });
 

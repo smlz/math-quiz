@@ -1,15 +1,15 @@
-// The link a player joins with: the player page's address with the session's
-// pin in the query and, for an encrypted session, its key in the fragment.
-// Browsers never send the fragment to a server, so the key reaches the
-// players without passing the relay (sessionCrypto.ts). Once opened, the page
-// moves the key out of its address into storage (takeJoinLink).
+// The link a participant joins with: the participant page's address with the
+// session's pin in the query and, for an encrypted session, its key in the
+// fragment. Browsers never send the fragment to a server, so the key reaches
+// the participants without passing the relay (codec.ts). Once opened, the
+// page moves the key out of its address into storage (takeJoinLink).
 
-import { isSessionKey } from "./sessionCrypto";
+import { isSessionKey } from "./codec";
 
-// The relay's pin format (PIN_PATTERN in quiz_relay_api.py).
-const PIN_PATTERN = /^\d{6}$/;
+/** The relay's pin format. */
+export const PIN_PATTERN = /^\d{6}$/;
 
-/** `base`: the player page's address, e.g. "https://quiz.smlz.ch/". */
+/** `base`: the participant page's address, e.g. "https://quiz.smlz.ch/". */
 export function joinLink(base: string, pin: string, key?: string): string {
   return `${base}?pin=${pin}` + (key ? `#key=${key}` : "");
 }

@@ -1,61 +1,55 @@
 // The connection between the host page and the relay while this tab hosts a
-// quiz: reading the inbox, broadcasting snapshots, and telling HostApp.vue how
-// both are doing. It knows nothing about the quiz itself -- what to broadcast
-// comes from a callback, and what arrives goes to one.
+// session: reading the inbox, broadcasting the state, and telling the page
+// how both are doing. It knows nothing about the app itself -- what to
+// broadcast comes from a callback, and what arrives goes to one.
 //
-// Nothing here remembers what was sent (see quizClient.ts): the current
-// snapshot goes out on every change and on a heartbeat regardless, which is
-// what lets a player who missed something catch up.
+// Nothing here remembers what was sent: the current state goes out on every
+// change and on a heartbeat regardless, which is what lets a participant who
+// missed something catch up.
 
-import { debugLog, describeError } from "../debug/debugLog";
-import {
-  endSession,
-  publishState,
-  reportAfterGrace,
-  subscribeToMessages,
-  HEARTBEAT_MS,
-  RelayError,
-  type ConnectionStatus,
-  type IncomingMessage,
-  type SessionSnapshot,
-} from "./quizClient";
-import type { PayloadCodec } from "./sessionCrypto";
+import type { RelayClient } from "./client";
+import { RelayError } from "./client";
+import type { PayloadCodec } from "./codec";
+import { describeError } from "./log";
+import type { Numbered } from "./seq";
+import { HEARTBEAT_MS, reportAfterGrace, type ConnectionStatus, type IncomingMessage } from "./streams";
 
-// Player messages arrive in bursts (a class joining, everyone answering), and
-// each snapshot goes out to every player: one per message would be quadratic.
-// All messages within this window are confirmed by a single snapshot instead.
+// Messages arrive in bursts (a class joining, everyone answering), and each
+// state goes out to every participant: one per message would be quadratic.
+// All messages within this window are confirmed by a single broadcast.
 export const BROADCAST_THROTTLE_MS = 500;
 // A failed broadcast is repeated this soon rather than at the next heartbeat,
 // so a single lost request heals before it is worth a banner.
 export const BROADCAST_RETRY_MS = 1000;
-// After the inbox comes back, answers sent while it was down still have to
-// arrive: players re-send every 2 s until they see their answer land
-// (PlayerApp's RETRY_MS). Until then a reveal would miss them.
+// After the inbox comes back, messages sent while it was down still have to
+// arrive: participants re-send every RETRY_MS (participantLink.ts) until they
+// see them land. Until then, whatever depends on them would miss them.
 export const SETTLE_AFTER_RECONNECT_MS = 3000;
 // A broadcast that takes this long has not failed yet, but the connection
-// that carries the answers is in trouble too.
+// that carries the messages is in trouble too.
 export const SLOW_BROADCAST_MS = 2000;
 
-/** How the link is doing, as HostApp shows it. */
+/** How the link is doing, as the host page shows it. */
 export interface LinkStatus {
   /** Worth a banner: the inbox or the broadcasts have been failing for
    * longer than RECONNECT_GRACE_MS. */
   down: boolean;
-  /** The relay refused the host token: it has expired, a day after the quiz
-   * was created, or the pin has gone to another session. Retrying cannot
-   * change that, so the link has stopped for good. */
+  /** The relay refused the host token: it has expired, a day after the
+   * session was created, or the pin has gone to another session. Retrying
+   * cannot change that, so the link has stopped for good. */
   refused: boolean;
   /** The inbox and the broadcasts as they are right now, without the
-   * banner's grace period: the reveal must not wait five seconds to learn
-   * that answers cannot arrive. They fail independently, and a successful
+   * banner's grace period: the host must not wait five seconds to learn that
+   * messages cannot arrive. They fail independently, and a successful
    * broadcast says nothing about whether messages still arrive. */
   inbox: ConnectionStatus;
   broadcast: ConnectionStatus;
   /** A broadcast has been under way for longer than SLOW_BROADCAST_MS. */
   slow: boolean;
   /** When the inbox last came back, for SETTLE_AFTER_RECONNECT_MS after it;
-   * null otherwise. Only the inbox's recovery counts: answers come in through
-   * it alone, so a broadcast that failed and recovered has lost none. */
+   * null otherwise. Only the inbox's recovery counts: messages come in
+   * through it alone, so a broadcast that failed and recovered has lost
+   * none. */
   inboxBackAt: number | null;
 }
 
@@ -69,11 +63,11 @@ export const IDLE_LINK: Readonly<LinkStatus> = {
   inboxBackAt: null,
 };
 
-/** Whether answers on their way may not reach the host right now: the inbox
+/** Whether messages on their way may not reach the host right now: the inbox
  * or the broadcasts are failing or stuck, or the inbox only just came back
- * after `since` -- typically when the current question started, as answers
+ * after `since` -- typically when the host started waiting for them, as they
  * cannot have been sent before that. */
-export function answersAtRisk(status: LinkStatus, since: number): boolean {
+export function messagesAtRisk(status: LinkStatus, since: number): boolean {
   return (
     status.inbox !== "open" ||
     status.broadcast !== "open" ||
@@ -82,44 +76,49 @@ export function answersAtRisk(status: LinkStatus, since: number): boolean {
   );
 }
 
-export interface HostLinkOptions {
+export interface HostLinkOptions<S extends object, M> {
+  client: RelayClient;
   pin: string;
   hostToken: string;
   /** Encodes what is broadcast and decodes what arrives. */
   codec: PayloadCodec;
-  /** The number of the latest snapshot sent before a reload of the page
-   * (StoredHostSession.seq), which the next one must exceed. */
+  /** The number of the latest state sent before a reload of the page (see
+   * HostLink.seq), which the next one must exceed. */
   seq?: number;
-  /** What players are to be told right now. The link numbers it. */
-  snapshot: () => SessionSnapshot;
-  onMessage: (message: IncomingMessage) => void;
+  /** What participants are to be told right now. The link numbers it. */
+  snapshot: () => S;
+  onMessage: (message: IncomingMessage<M>) => void;
   onStatus: (status: LinkStatus) => void;
+  /** What the log says about a broadcast: never a name or anything else a
+   * user typed. Nothing but the word "broadcast" without it. */
+  describe?: (state: S) => Record<string, unknown>;
 }
 
-export interface HostLink {
-  /** Broadcasts the current snapshot at once: after the teacher moved on. */
+export interface HostLink<S extends object> {
+  /** Broadcasts the current state at once: after the host moved on. */
   broadcastNow(): Promise<void>;
   /** Broadcasts within BROADCAST_THROTTLE_MS, together with whatever else
-   * changes until then: after a player's message. The first message of a
-   * burst starts the clock and the later ones ride along, so no sender
+   * changes until then: after a participant's message. The first message of
+   * a burst starts the clock and the later ones ride along, so no sender
    * waits longer than the window. */
   broadcastSoon(): void;
-  /** The number of the latest snapshot, for storing with the session. */
+  /** The number of the latest state, for storing with the session. */
   readonly seq: number;
   /** Stops at once and leaves the session to whoever carries on with it:
    * another tab, or this one after a reload. */
   stop(): void;
-  /** Ends the session: stops at once, then tells the players `farewell`, if
-   * given, and releases the pin -- in that order, as a snapshot arriving
-   * after the release would claim the pin again. Best effort: a pupil this
-   * does not reach is told that the teacher has no connection, and a pin the
-   * relay never hears about expires by itself. */
-  end(farewell?: SessionSnapshot): void;
+  /** Ends the session: stops at once, then tells the participants
+   * `farewell`, if given, and releases the pin -- in that order, as a state
+   * arriving after the release would claim the pin again. Best effort: a
+   * participant this does not reach is told that the host has no connection,
+   * and a pin the relay never hears about expires by itself. */
+  end(farewell?: S): void;
 }
 
-/** Starts reading the inbox and broadcasting, the first snapshot at once. */
-export function openHostLink(options: HostLinkOptions): HostLink {
-  const { pin, hostToken, codec } = options;
+/** Starts reading the inbox and broadcasting, the first state at once. */
+export function openHostLink<S extends object, M>(options: HostLinkOptions<S, M>): HostLink<S> {
+  const { client, pin, hostToken, codec } = options;
+  const log = client.log;
   const status: LinkStatus = { ...IDLE_LINK };
   let stopped = false;
 
@@ -140,8 +139,8 @@ export function openHostLink(options: HostLinkOptions): HostLink {
   function showState(change: Partial<typeof shown>) {
     Object.assign(shown, change);
     const down = shown.inbox !== "open" || shown.broadcast !== "open";
-    // The banner, not the raw stream events: those are logged by quizClient.
-    if (down !== status.down) debugLog(down ? "banner shown" : "banner hidden", { ...shown });
+    // The banner, not the raw stream events: those are logged by streams.ts.
+    if (down !== status.down) log(down ? "banner shown" : "banner hidden", { ...shown });
     update({ down });
   }
 
@@ -161,9 +160,9 @@ export function openHostLink(options: HostLinkOptions): HostLink {
   }
 
   // Not connected until the stream says so. Its first opening counts as a
-  // recovery: after a reload, answers sent meanwhile still have to arrive.
+  // recovery: after a reload, messages sent meanwhile still have to arrive.
   update({ inbox: "reconnecting" });
-  const unsubscribe = subscribeToMessages(
+  const unsubscribe = client.subscribeToMessages<M>(
     pin,
     hostToken,
     codec,
@@ -176,9 +175,9 @@ export function openHostLink(options: HostLinkOptions): HostLink {
 
   // ── Broadcasting ────────────────────────────────────────────────────────
 
-  // The number of the latest snapshot (SessionSnapshot.seq). Based on the
-  // clock, so that it keeps growing across a reload of the page, and on the
-  // previous number, so that it does so even if the clock is set back.
+  // The number of the latest state (seq.ts). Based on the clock, so that it
+  // keeps growing across a reload of the page, and on the previous number, so
+  // that it does so even if the clock is set back.
   let lastSeq = options.seq ?? 0;
   const nextSeq = () => (lastSeq = Math.max(lastSeq + 1, Date.now()));
 
@@ -200,7 +199,7 @@ export function openHostLink(options: HostLinkOptions): HostLink {
     cancelPendingBroadcast();
     if (stopped) return;
     // A change made meanwhile goes out as soon as this broadcast is done, in
-    // the snapshot built then.
+    // the state built then.
     if (broadcasting) {
       broadcastAgain = true;
       return;
@@ -208,11 +207,12 @@ export function openHostLink(options: HostLinkOptions): HostLink {
     const controller = new AbortController();
     broadcasting = controller;
     slowTimer = setTimeout(() => update({ slow: true }), SLOW_BROADCAST_MS);
-    const snapshot = { ...options.snapshot(), seq: nextSeq() };
+    const state = options.snapshot();
+    const numbered: Numbered<S> = { ...state, seq: nextSeq() };
     try {
-      await publishState(pin, hostToken, codec, snapshot, controller.signal);
+      await client.publishState(pin, hostToken, codec, numbered, controller.signal);
       // Repeats collapse into one line, so an unchanged heartbeat costs nothing.
-      debugLog("broadcast", { phase: snapshot.phase, q: snapshot.question_index, players: snapshot.players.length });
+      log("broadcast", options.describe?.(state));
       setBroadcast("open");
     } catch (e) {
       // Canceled because the link has stopped: nothing to retry.
@@ -273,27 +273,27 @@ export function openHostLink(options: HostLinkOptions): HostLink {
 
   function refused() {
     if (stopped) return;
-    debugLog("session refused", { pin });
+    log("session refused", { pin });
     stop();
     update({ refused: true });
   }
 
-  function end(farewell?: SessionSnapshot) {
+  function end(farewell?: S) {
     // A refused token would be refused again.
     const refusedBefore = status.refused;
     stop();
     if (!refusedBefore) void sayFarewell(farewell && { ...farewell, seq: nextSeq() });
   }
 
-  async function sayFarewell(farewell: SessionSnapshot | undefined) {
+  async function sayFarewell(farewell: Numbered<S> | undefined) {
     if (farewell) {
       try {
-        await publishState(pin, hostToken, codec, farewell);
+        await client.publishState(pin, hostToken, codec, farewell);
       } catch (e) {
-        debugLog("farewell failed", { error: describeError(e) });
+        log("farewell failed", { error: describeError(e) });
       }
     }
-    await endSession(pin, hostToken).catch((e) => console.warn("Releasing the pin failed", e));
+    await client.endSession(pin, hostToken).catch((e) => console.warn("Releasing the pin failed", e));
   }
 
   void broadcastNow();

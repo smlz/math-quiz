@@ -1,10 +1,9 @@
-import { joinLink } from "../src/api/joinLink";
-import { generateSessionKey } from "../src/api/sessionCrypto";
+import { generateSessionKey, joinLink } from "message-relay-client";
 import { expect, test, type Page } from "./fixtures";
 import { readLobby } from "./session";
 
 // The join link is the only way into a quiz: it carries the key everything
-// crossing the relay is encrypted with (src/api/sessionCrypto.ts).
+// crossing the relay is encrypted with (message-relay-client/src/codec.ts).
 
 /** Stands in for the clipboard, so that every browser can be asked what was
  * copied, without a permission prompt. `works: false` refuses, as a browser

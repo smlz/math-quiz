@@ -3,7 +3,8 @@
 // "Quiz erstellen" checks and compiles the whole quiz, then creates the
 // session that HostApp hosts from then on.
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from "vue";
-import { createSession, RelayError, type HostCredentials } from "../api/quizClient";
+import { RelayError, type HostCredentials } from "message-relay-client";
+import { relay } from "../api/relay";
 import { addDebugSecret, debugLog, describeError } from "../debug/debugLog";
 import { QuizParseError } from "../quiz/errors";
 import { OPTION_LABELS } from "../quiz/optionStyle";
@@ -201,7 +202,7 @@ async function loadAndCreateSession() {
   let created: HostCredentials;
   creating.value = "connecting";
   try {
-    created = await createSession();
+    created = await relay.createSession();
   } catch (e) {
     creating.value = null;
     loadErrors.value = [createSessionErrorMessage(e)];

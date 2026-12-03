@@ -1,20 +1,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import {
-  isNewerSnapshot,
-  pointsForReveal,
-  rankForScore,
-  revealOutcome,
-  sendMessage,
-  subscribeToState,
-  STALE_AFTER_MS,
-  type ConnectionStatus,
-  type PlayerMessage,
-  type RevealOutcome,
-  type SessionSnapshot,
-} from "../api/quizClient";
-import { takeJoinLink } from "../api/joinLink";
-import { encryptedCodec, type PayloadCodec } from "../api/sessionCrypto";
+  encryptedCodec,
+  IDLE_PARTICIPANT,
+  openParticipantLink,
+  takeJoinLink,
+  type ParticipantLink,
+  type ParticipantStatus,
+} from "message-relay-client";
+import { relay } from "../api/relay";
 import {
   clearPlayerSession,
   clearSessionKey,
@@ -28,6 +22,14 @@ import {
   type StoredPlayerSession,
 } from "../api/storedSession";
 import { addDebugSecret, debugLog, setDebugContext, startDebugLog } from "../debug/debugLog";
+import {
+  pointsForReveal,
+  rankForScore,
+  revealOutcome,
+  type PlayerMessage,
+  type RevealOutcome,
+  type SessionSnapshot,
+} from "../quiz/contract";
 import AppFooter from "./AppFooter.vue";
 import DebugExport from "./DebugExport.vue";
 import PlayerAnswerGrid from "./PlayerAnswerGrid.vue";
@@ -37,18 +39,6 @@ import PlayerQuestion from "./PlayerQuestion.vue";
 // "resuming": back after a reload, with no snapshot yet to say what is going on.
 type Status = "join" | "resuming" | "lobby" | "question" | "reveal" | "leaderboard" | "finished";
 
-/** How long a sent message may stay unconfirmed before it is sent again,
- * until a snapshot shows it landed. This is the whole of the delivery
- * guarantee. */
-const RETRY_MS = 2000;
-/** How often `tick` checks. Finer than RETRY_MS so that a re-send follows the
- * send it repeats by about RETRY_MS, whenever that happened: the host confirms
- * a burst of messages with one snapshot up to half a second later, and a
- * re-send that fires before then is wasted. */
-const TICK_MS = 500;
-/** A gap this long between two ticks means the page was suspended (a locked
- * phone, a backgrounded tab), not that ticks merely ran late. */
-const SUSPENDED_AFTER_MS = 4 * TICK_MS;
 /** Sent with every join from this page load, so that the host can tell the
  * device coming back from a join merely repeated (see PlayerMessage). */
 const VISIT = Math.floor(Math.random() * 2 ** 31);
@@ -57,7 +47,7 @@ startDebugLog("player");
 
 // The join link this page was opened with. Its key leaves the address at once
 // and stays in storage until the quiz ends; the pin stays, to find it there.
-const link = takeJoinLink({
+const joinedWith = takeJoinLink({
   load: loadSessionKey,
   save(pin, key) {
     // Another quiz has drawn this pin since: a player stored under it belongs
@@ -70,25 +60,21 @@ const link = takeJoinLink({
     saveSessionKey(pin, key);
   },
 });
-addDebugSecret(link.key);
-debugLog("join link", { pin: link.pin ?? "-", key: link.keyFrom ?? "-" });
+addDebugSecret(joinedWith.key);
+debugLog("join link", { pin: joinedWith.pin ?? "-", key: joinedWith.keyFrom ?? "-" });
 
 const status = ref<Status>("join");
-// This device's own connection, as the state stream reports it.
-const streamStatus = ref<ConnectionStatus>("open");
-// Set by `tick` once snapshots are overdue: "host" while the relay's pings
-// still arrive -- the connection works, the host has gone quiet -- and
-// "connection" when nothing arrives at all.
-const overdue = ref<"host" | "connection" | null>(null);
-// The latest snapshot could not be decrypted: the key in the link is not this
-// quiz's, which waiting does not mend.
-const unreadable = ref(false);
-const banner = computed(() =>
-  streamStatus.value !== "open" ? "connection" : unreadable.value ? "link" : overdue.value,
-);
+// The connection to the relay while this page takes part in a quiz: it reads
+// the snapshots and re-sends every message until a snapshot confirms it.
+let link: ParticipantLink<PlayerMessage> | null = null;
+// How that connection is doing. A snapshot that could not be decrypted means
+// the key in the link is not this quiz's.
+const linkStatus = ref<ParticipantStatus>({ ...IDLE_PARTICIPANT });
+const banner = computed(() => {
+  const { stream, unreadable, overdue } = linkStatus.value;
+  return stream !== "open" ? "connection" : unreadable ? "link" : overdue;
+});
 const pin = ref<string | null>(null);
-// What encrypts with the link's key (sessionCrypto.ts).
-let codec: PayloadCodec | null = null;
 const playerId = ref<string | null>(null);
 const playerToken = ref<string | null>(null);
 const nickname = ref<string | null>(null);
@@ -109,29 +95,15 @@ const joinNotice = ref<string | undefined>();
 // This tab has seen the end of the quiz in its address: a reload comes back to
 // the final screen, with nothing left to connect to -- nor to decrypt, should
 // the link have been opened again.
-const result = link.pin ? loadResult(link.pin) : null;
+const result = joinedWith.pin ? loadResult(joinedWith.pin) : null;
 if (result) {
-  debugLog("final result restored", { pin: link.pin });
-  clearSessionKey(link.pin!);
+  debugLog("final result restored", { pin: joinedWith.pin });
+  clearSessionKey(joinedWith.pin!);
   nickname.value = result.nickname;
   myScore.value = result.score;
   myRank.value = result.rank;
   status.value = "finished";
 }
-
-let unsubscribe: (() => void) | null = null;
-let retryTimer: number | null = null;
-let lastSnapshotAt = 0;
-let lastPingAt = 0;
-let lastTickAt = 0;
-// The number of the last snapshot applied. A stalled host connection can
-// deliver a backlog of old snapshots all at once, in any order; applying
-// them would flip this screen back and forth between phases, and an old
-// question would even wipe out the answer already given to the current one.
-let lastSeq = 0;
-// Per kind of message: a join and an answer can be unconfirmed at the same
-// time, and waiting for one must not hold back the other.
-const lastSentAt: Record<PlayerMessage["type"], number> = { join: 0, answer: 0 };
 
 watch(banner, (reason) => debugLog(reason ? "banner shown" : "banner hidden", reason ? { reason } : undefined));
 watch(joinAcknowledged, (acked) => {
@@ -142,7 +114,8 @@ watch(answerAcknowledged, (acked) => {
 });
 
 function sinceSent(kind: PlayerMessage["type"]): string {
-  return lastSentAt[kind] ? `${Date.now() - lastSentAt[kind]}ms` : "-";
+  const sentAt = link?.sentAt(kind) ?? 0;
+  return sentAt ? `${Date.now() - sentAt}ms` : "-";
 }
 
 // Non-gameplay states (no answer grid) get their content vertically centered,
@@ -162,19 +135,12 @@ const questionInstruction = computed(() =>
 
 /** The only thing that drives this screen. Every snapshot is complete, so it
  * is applied from scratch rather than merged -- missing one costs nothing but
- * the wait for the next. */
+ * the wait for the next. The link passes on only one newer than the last: an
+ * old one would flip this screen back and forth between phases, and an old
+ * question would even wipe out the answer already given to the current one. */
 function handleSnapshot(snapshot: SessionSnapshot) {
-  lastSnapshotAt = Date.now();
-  overdue.value = null;
-  unreadable.value = false;
-
   const me = playerId.value;
   if (!me) return;
-  if (!isNewerSnapshot(snapshot, lastSeq)) {
-    debugLog("snapshot ignored", { reason: "out of date", phase: snapshot.phase, q: snapshot.question_index });
-    return;
-  }
-  if (typeof snapshot.seq === "number") lastSeq = snapshot.seq;
   if (snapshot.removed?.includes(me)) {
     debugLog("removed by host");
     leaveAfterRemoval();
@@ -225,7 +191,7 @@ function handleSnapshot(snapshot: SessionSnapshot) {
       applyScores(snapshot.scores, me);
       // The totals cover everyone on the host's roster, right or wrong, so
       // having one proves the join landed -- a join left unconfirmed by the
-      // question (see `tick`) stops being re-sent here.
+      // question (see `unconfirmed`) stops being re-sent here.
       if (snapshot.scores && Object.hasOwn(snapshot.scores, me)) joinAcknowledged.value = true;
       status.value = "reveal";
       break;
@@ -277,65 +243,34 @@ function persist() {
   });
 }
 
-/** Every message goes out through here, so `tick` knows how long the host has
- * had to confirm the latest one of its kind. */
-function send(message: PlayerMessage, retry = false) {
-  // The nickname stays out of the log, see debugLog.ts.
-  debugLog(retry ? "resend" : "send", message.type === "join" ? { type: "join" } : { ...message });
-  lastSentAt[message.type] = Date.now();
-  return sendMessage(pin.value!, { playerId: playerId.value!, playerToken: playerToken.value! }, codec!, message);
-}
-
-/** Re-sends whatever the host has not confirmed in time, and notices when
- * snapshots stop arriving. */
-function tick() {
-  if (!pin.value || !playerToken.value) return;
-  const now = Date.now();
-  // Nothing arrives while the page is suspended, and the stream needs a
-  // moment to come back after it. Counting that time as missed snapshots
-  // would put up the banner on every return to the tab.
-  if (now - lastTickAt > SUSPENDED_AFTER_MS) lastSnapshotAt = now;
-  lastTickAt = now;
-
-  // The two are independent: during a question a snapshot only lists who has
-  // answered, so a join made (or repeated after a reload) in that phase stays
-  // unconfirmed until the answer itself lands.
-  if (!joinAcknowledged.value && nickname.value && now - lastSentAt.join >= RETRY_MS) {
-    void send({ type: "join", nickname: nickname.value, visit: VISIT }, lastSentAt.join > 0).catch(() => {});
+/** What the host has not confirmed yet, for the link to re-send. The two
+ * are independent: during a question a snapshot only lists who has answered,
+ * so a join made (or repeated after a reload) in that phase stays unconfirmed
+ * until the answer itself lands. */
+function unconfirmed(): PlayerMessage[] {
+  const messages: PlayerMessage[] = [];
+  if (!joinAcknowledged.value && nickname.value) {
+    messages.push({ type: "join", nickname: nickname.value, visit: VISIT });
   }
   if (
     status.value === "question" &&
     selectedIndex.value !== null &&
     !answerAcknowledged.value &&
-    currentQuestionIndex.value !== null &&
-    now - lastSentAt.answer >= RETRY_MS
+    currentQuestionIndex.value !== null
   ) {
-    void send(
-      {
-        type: "answer",
-        question_index: currentQuestionIndex.value,
-        option_index: selectedIndex.value,
-      },
-      true,
-    ).catch(() => {});
+    messages.push({
+      type: "answer",
+      question_index: currentQuestionIndex.value,
+      option_index: selectedIndex.value,
+    });
   }
-
-  if (now - lastSnapshotAt > STALE_AFTER_MS) {
-    // Pings prove that this device's connection works, so it is the host
-    // that has gone quiet. Saying so keeps pupils from reloading in vain.
-    const reason = now - lastPingAt <= STALE_AFTER_MS ? "host" : "connection";
-    if (overdue.value === null) debugLog("no snapshot", { for: `${now - lastSnapshotAt}ms` });
-    overdue.value = reason;
-  }
+  return messages;
 }
 
+// The stopped link is kept until the next one replaces it: what it says about
+// when it last sent goes into the log lines that follow.
 function teardown() {
-  unsubscribe?.();
-  unsubscribe = null;
-  if (retryTimer !== null) {
-    clearInterval(retryTimer);
-    retryTimer = null;
-  }
+  link?.stop();
 }
 
 /** The host removed this player, most likely over its nickname. The id is
@@ -361,9 +296,7 @@ function leaveAfterRemoval() {
   revealCorrectIndex.value = null;
   myScore.value = 0;
   myRank.value = null;
-  overdue.value = null;
-  unreadable.value = false;
-  streamStatus.value = "open";
+  linkStatus.value = { ...IDLE_PARTICIPANT };
   status.value = "join";
 }
 
@@ -378,8 +311,6 @@ function onJoined(session: StoredPlayerSession, resumed: boolean) {
   });
   joinNotice.value = undefined;
   pin.value = session.pin;
-  // PlayerJoin only joins with the link's key.
-  codec = encryptedCodec(link.key!, session.pin);
   playerId.value = session.playerId;
   playerToken.value = session.playerToken;
   nickname.value = session.nickname;
@@ -391,26 +322,21 @@ function onJoined(session: StoredPlayerSession, resumed: boolean) {
   // The relay replays nothing, so the next heartbeat says what is going on.
   // Until then, "wait for the quiz to start" could be wrong by a long way.
   status.value = resumed ? "resuming" : "lobby";
-  lastSnapshotAt = lastPingAt = Date.now();
-  lastSeq = 0;
 
-  unsubscribe = subscribeToState(session.pin, codec, {
-    snapshot: handleSnapshot,
-    unreadable: () => (unreadable.value = true),
-    status: (state) => {
-      // A stream that has just come back gets the full STALE_AFTER_MS for
-      // its first snapshot; otherwise `tick` puts the banner straight back up.
-      if (state === "open" && streamStatus.value !== "open") lastSnapshotAt = Date.now();
-      streamStatus.value = state;
-    },
-    ping: () => {
-      lastPingAt = Date.now();
-    },
-  });
-  retryTimer = window.setInterval(tick, TICK_MS);
   // Nothing has been sent under this identity yet, so the join goes out now.
-  lastSentAt.join = lastSentAt.answer = 0;
-  tick();
+  link = openParticipantLink<SessionSnapshot, PlayerMessage>({
+    client: relay,
+    pin: session.pin,
+    player: { playerId: session.playerId, playerToken: session.playerToken },
+    // PlayerJoin only joins with the link's key.
+    codec: encryptedCodec(joinedWith.key!, session.pin),
+    onState: handleSnapshot,
+    onStatus: (next) => (linkStatus.value = next),
+    unconfirmed,
+    describeState: (snapshot) => ({ phase: snapshot.phase, q: snapshot.question_index }),
+    // The nickname stays out of the log, see debugLog.ts.
+    describeMessage: (message) => (message.type === "join" ? { type: "join" } : { ...message }),
+  });
 }
 
 async function answer(optionIndex: number) {
@@ -420,13 +346,13 @@ async function answer(optionIndex: number) {
   answeredQuestionIndex.value = currentQuestionIndex.value;
   persist();
   try {
-    await send({
+    await link?.send({
       type: "answer",
       question_index: currentQuestionIndex.value,
       option_index: optionIndex,
     });
   } catch {
-    // `tick` keeps re-sending until a snapshot confirms it arrived.
+    // The link keeps re-sending until a snapshot confirms it arrived.
   }
 }
 
@@ -436,7 +362,7 @@ onUnmounted(teardown);
 <template>
   <div class="player-app">
     <template v-if="status === 'join'">
-      <PlayerJoin :pin="link.pin" :session-key="link.key" :notice="joinNotice" @joined="onJoined" />
+      <PlayerJoin :pin="joinedWith.pin" :session-key="joinedWith.key" :notice="joinNotice" @joined="onJoined" />
       <AppFooter compact class="player-app__footer" />
     </template>
 

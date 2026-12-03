@@ -90,6 +90,24 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  client:
+    needs: release
+    if: needs.release.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: message-relay-client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: message-relay-client/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   e2e:
     needs: release
     if: needs.release.outputs.test == 'true'
@@ -128,7 +146,7 @@ jobs:
         run: npx playwright test --project=${{ matrix.browser }}
 
   build:
-    needs: [release, backend, frontend, e2e]
+    needs: [release, backend, frontend, client, e2e]
     if: needs.release.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     # `npm ci` runs every dependency's install scripts here, so this job gets
@@ -175,7 +193,7 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   deploy-backend:
-    needs: [release, backend, frontend, e2e]
+    needs: [release, backend, frontend, client, e2e]
     if: needs.release.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     concurrency:
