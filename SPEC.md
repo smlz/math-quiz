@@ -953,8 +953,8 @@ which of its messages the latest state does not confirm yet.
 | Module | What it does |
 |--------|--------------|
 | `client.ts` | `createRelayClient({ baseUrl, log })`: the requests and both streams (`streams.ts`), bound to one relay and one log, with the request timeouts |
-| `hostLink.ts` | `openHostLink`: heartbeat, throttled and numbered broadcasts with one in flight, the inbox, link status (§4.3) |
-| `participantLink.ts` | `openParticipantLink`: reads the state, drops out-of-date ones, re-sends until confirmed, tells a quiet host from a dead connection (§4.3) |
+| `hostConnection.ts` | `openHostConnection`: heartbeat, throttled and numbered broadcasts with one in flight, the inbox, connection status (§4.3) |
+| `participantConnection.ts` | `openParticipantConnection`: reads the state, drops out-of-date ones, re-sends until confirmed, tells a quiet host from a dead connection (§4.3) |
 | `codec.ts` | `plainCodec`, or `encryptedCodec(key, pin)` with one AES-GCM key per channel (§4.2) |
 | `joinLink.ts` | builds and reads the join link, and moves its key out of the address (§4.2) |
 | `tabLock.ts` | `acquireTabLock`: only one tab hosts a session (§4.3) |

@@ -19,8 +19,8 @@ it compiles it (Vite, Vitest and Playwright all do).
 | Module | What it does |
 |--------|--------------|
 | `client.ts` | `createRelayClient({ baseUrl, log })`: requests and both streams, bound to one relay and one log |
-| `hostLink.ts` | `openHostLink`: heartbeat, throttled broadcasts, numbered states, the inbox, link status |
-| `participantLink.ts` | `openParticipantLink`: reads the state, drops out-of-date states, re-sends until confirmed, tells a quiet host from a dead connection |
+| `hostConnection.ts` | `openHostConnection`: heartbeat, throttled broadcasts, numbered states, the inbox, connection status |
+| `participantConnection.ts` | `openParticipantConnection`: reads the state, drops out-of-date states, re-sends until confirmed, tells a quiet host from a dead connection |
 | `codec.ts` | `plainCodec` or `encryptedCodec(key, pin)`: AES-GCM per channel, key in the join link's fragment |
 | `joinLink.ts` | builds and reads the join link, and moves its key out of the address |
 | `tabLock.ts` | `acquireTabLock`: only one tab hosts a session |
@@ -28,26 +28,27 @@ it compiles it (Vite, Vitest and Playwright all do).
 ## Use
 
 ```ts
-import { createRelayClient, encryptedCodec, generateSessionKey, openHostLink } from "message-relay-client";
+import { createRelayClient, encryptedCodec, generateSessionKey, openHostConnection } from "message-relay-client";
 
 const relay = createRelayClient({ baseUrl: "https://relay.example/api/v1" });
 const { pin, hostToken } = await relay.createSession();
 const key = generateSessionKey();
 
-const link = openHostLink<MyState, MyMessage>({
+const connection = openHostConnection<MyState, MyMessage>({
   client: relay,
   pin,
   hostToken,
   codec: encryptedCodec(key, pin),
   snapshot: () => currentState(),          // complete, every time
-  onMessage: ({ player_id, payload }) => { apply(player_id, payload); link.broadcastSoon(); },
+  onMessage: ({ player_id, payload }) => { apply(player_id, payload); connection.broadcastSoon(); },
   onStatus: (status) => showBanner(status.down),
 });
 ```
 
 A participant joins with `relay.joinSession(pin)` and then calls
-`openParticipantLink`. It passes `unconfirmed()`, which returns the messages
-the latest state does not yet show, and the link re-sends those.
+`openParticipantConnection`. It passes `unconfirmed()`, which returns the
+messages the latest state does not yet show, and the connection re-sends
+those.
 
 ## Tests
 

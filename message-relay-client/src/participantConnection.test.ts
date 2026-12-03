@@ -3,11 +3,11 @@ import type { RelayClient } from "./client";
 import { plainCodec } from "./codec";
 import {
   IDLE_PARTICIPANT,
-  openParticipantLink,
+  openParticipantConnection,
   RETRY_MS,
-  type ParticipantLink,
+  type ParticipantConnection,
   type ParticipantStatus,
-} from "./participantLink";
+} from "./participantConnection";
 import { STALE_AFTER_MS, type StateHandlers } from "./streams";
 
 interface State {
@@ -24,7 +24,7 @@ let logged: string[];
 let states: State[];
 let statuses: ParticipantStatus[];
 let unconfirmed: Msg[];
-let link: ParticipantLink<Msg>;
+let connection: ParticipantConnection<Msg>;
 let failSends: boolean;
 
 const status = () => statuses.at(-1) ?? IDLE_PARTICIPANT;
@@ -32,7 +32,7 @@ const kinds = () => sent.map((message) => message.type);
 
 function open() {
   const unused = () => {
-    throw new Error("not used by a participant link");
+    throw new Error("not used by a participant connection");
   };
   const client: RelayClient = {
     log: (event, details) => logged.push(details ? `${event} ${JSON.stringify(details)}` : event),
@@ -51,7 +51,7 @@ function open() {
       return { ok: true };
     },
   };
-  link = openParticipantLink<State, Msg>({
+  connection = openParticipantConnection<State, Msg>({
     client,
     pin: "123456",
     player: { playerId: "ada", playerToken: "token" },
@@ -75,7 +75,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  link.stop();
+  connection.stop();
   vi.useRealTimers();
 });
 
@@ -105,8 +105,8 @@ describe("sending", () => {
     open();
     await vi.advanceTimersByTimeAsync(1200);
     const answer: Msg = { type: "answer", option: 2 };
-    await link.send(answer);
-    expect(link.sentAt("answer")).toBe(Date.now());
+    await connection.send(answer);
+    expect(connection.sentAt("answer")).toBe(Date.now());
     unconfirmed = [answer];
     await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
     expect(kinds()).toEqual(["answer"]);
@@ -119,7 +119,7 @@ describe("sending", () => {
     open();
     await vi.advanceTimersByTimeAsync(500);
     const answer: Msg = { type: "answer", option: 1 };
-    void link.send(answer);
+    void connection.send(answer);
     unconfirmed = [{ type: "join", nickname: "Ada" }, answer];
     await vi.advanceTimersByTimeAsync(RETRY_MS - 500);
     expect(kinds()).toEqual(["join", "answer", "join"]);
@@ -137,7 +137,7 @@ describe("sending", () => {
   it("sends nothing more once stopped", async () => {
     unconfirmed = [{ type: "join", nickname: "Ada" }];
     open();
-    link.stop();
+    connection.stop();
     await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
     expect(kinds()).toEqual(["join"]);
     expect(stream.closed).toBe(true);

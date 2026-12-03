@@ -22,21 +22,21 @@ export const BROADCAST_THROTTLE_MS = 500;
 // so a single lost request heals before it is worth a banner.
 export const BROADCAST_RETRY_MS = 1000;
 // After the inbox comes back, messages sent while it was down still have to
-// arrive: participants re-send every RETRY_MS (participantLink.ts) until they
-// see them land. Until then, whatever depends on them would miss them.
+// arrive: participants re-send every RETRY_MS (participantConnection.ts)
+// until they see them land. Until then, whatever depends on them would miss them.
 export const SETTLE_AFTER_RECONNECT_MS = 3000;
 // A broadcast that takes this long has not failed yet, but the connection
 // that carries the messages is in trouble too.
 export const SLOW_BROADCAST_MS = 2000;
 
-/** How the link is doing, as the host page shows it. */
-export interface LinkStatus {
+/** How the connection is doing, as the host page shows it. */
+export interface HostStatus {
   /** Worth a banner: the inbox or the broadcasts have been failing for
    * longer than RECONNECT_GRACE_MS. */
   down: boolean;
   /** The relay refused the host token: it has expired, a day after the
    * session was created, or the pin has gone to another session. Retrying
-   * cannot change that, so the link has stopped for good. */
+   * cannot change that, so the connection has stopped for good. */
   refused: boolean;
   /** The inbox and the broadcasts as they are right now, without the
    * banner's grace period: the host must not wait five seconds to learn that
@@ -53,8 +53,8 @@ export interface LinkStatus {
   inboxBackAt: number | null;
 }
 
-/** Nothing to report: before a link is opened, and after it was ended. */
-export const IDLE_LINK: Readonly<LinkStatus> = {
+/** Nothing to report: before a connection is opened, and after it was ended. */
+export const IDLE_HOST: Readonly<HostStatus> = {
   down: false,
   refused: false,
   inbox: "open",
@@ -67,7 +67,7 @@ export const IDLE_LINK: Readonly<LinkStatus> = {
  * or the broadcasts are failing or stuck, or the inbox only just came back
  * after `since` -- typically when the host started waiting for them, as they
  * cannot have been sent before that. */
-export function messagesAtRisk(status: LinkStatus, since: number): boolean {
+export function messagesAtRisk(status: HostStatus, since: number): boolean {
   return (
     status.inbox !== "open" ||
     status.broadcast !== "open" ||
@@ -76,25 +76,25 @@ export function messagesAtRisk(status: LinkStatus, since: number): boolean {
   );
 }
 
-export interface HostLinkOptions<S extends object, M> {
+export interface HostConnectionOptions<S extends object, M> {
   client: RelayClient;
   pin: string;
   hostToken: string;
   /** Encodes what is broadcast and decodes what arrives. */
   codec: PayloadCodec;
   /** The number of the latest state sent before a reload of the page (see
-   * HostLink.seq), which the next one must exceed. */
+   * HostConnection.seq), which the next one must exceed. */
   seq?: number;
-  /** What participants are to be told right now. The link numbers it. */
+  /** What participants are to be told right now. The connection numbers it. */
   snapshot: () => S;
   onMessage: (message: IncomingMessage<M>) => void;
-  onStatus: (status: LinkStatus) => void;
+  onStatus: (status: HostStatus) => void;
   /** What the log says about a broadcast: never a name or anything else a
    * user typed. Nothing but the word "broadcast" without it. */
   describe?: (state: S) => Record<string, unknown>;
 }
 
-export interface HostLink<S extends object> {
+export interface HostConnection<S extends object> {
   /** Broadcasts the current state at once: after the host moved on. */
   broadcastNow(): Promise<void>;
   /** Broadcasts within BROADCAST_THROTTLE_MS, together with whatever else
@@ -116,16 +116,16 @@ export interface HostLink<S extends object> {
 }
 
 /** Starts reading the inbox and broadcasting, the first state at once. */
-export function openHostLink<S extends object, M>(options: HostLinkOptions<S, M>): HostLink<S> {
+export function openHostConnection<S extends object, M>(options: HostConnectionOptions<S, M>): HostConnection<S> {
   const { client, pin, hostToken, codec } = options;
   const log = client.log;
-  const status: LinkStatus = { ...IDLE_LINK };
+  const status: HostStatus = { ...IDLE_HOST };
   let stopped = false;
 
-  function update(change: Partial<LinkStatus>) {
+  function update(change: Partial<HostStatus>) {
     const before = { ...status };
     Object.assign(status, change);
-    if ((Object.keys(change) as (keyof LinkStatus)[]).some((key) => status[key] !== before[key])) {
+    if ((Object.keys(change) as (keyof HostStatus)[]).some((key) => status[key] !== before[key])) {
       options.onStatus({ ...status });
     }
   }
@@ -215,7 +215,7 @@ export function openHostLink<S extends object, M>(options: HostLinkOptions<S, M>
       log("broadcast", options.describe?.(state));
       setBroadcast("open");
     } catch (e) {
-      // Canceled because the link has stopped: nothing to retry.
+      // Canceled because the connection has stopped: nothing to retry.
       if (controller.signal.aborted) return;
       if (e instanceof RelayError && e.status === 403) {
         refused();

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayError, type RelayClient } from "./client";
 import { plainCodec } from "./codec";
-import { IDLE_LINK, messagesAtRisk, openHostLink, type HostLink, type LinkStatus } from "./hostLink";
+import { IDLE_HOST, messagesAtRisk, openHostConnection, type HostConnection, type HostStatus } from "./hostConnection";
 import { noLog } from "./log";
 import type { ConnectionStatus, IncomingMessage } from "./streams";
 
@@ -14,7 +14,7 @@ interface Snapshot {
 
 type Join = { type: "join"; nickname: string };
 
-/** The inbox HostLink reads, standing in for the relay's message stream. */
+/** The inbox HostConnection reads, standing in for the relay's message stream. */
 interface FakeInbox {
   message: (message: IncomingMessage<Join>) => void;
   status: (status: ConnectionStatus) => void;
@@ -33,21 +33,21 @@ let inbox: FakeInbox;
 let pending: PendingPublish[];
 let sent: Snapshot[];
 let released: number;
-let statuses: LinkStatus[];
+let statuses: HostStatus[];
 let messages: IncomingMessage<Join>[];
 let phase: string;
-let link: HostLink<Snapshot>;
+let connection: HostConnection<Snapshot>;
 let client: RelayClient;
 
-const status = () => statuses.at(-1) ?? IDLE_LINK;
-/** Answers every publish under way, and lets the link react. */
+const status = () => statuses.at(-1) ?? IDLE_HOST;
+/** Answers every publish under way, and lets the connection react. */
 async function answerAll() {
   while (pending.length) pending.shift()!.succeed();
   await vi.advanceTimersByTimeAsync(0);
 }
 
 function open(seq?: number) {
-  link = openHostLink<Snapshot, Join>({
+  connection = openHostConnection<Snapshot, Join>({
     client,
     pin: "123456",
     hostToken: "secret",
@@ -68,7 +68,7 @@ beforeEach(() => {
   messages = [];
   phase = "lobby";
   const unused = () => {
-    throw new Error("not used by a host link");
+    throw new Error("not used by a host connection");
   };
   client = {
     log: noLog,
@@ -106,7 +106,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  link.stop();
+  connection.stop();
   vi.useRealTimers();
 });
 
@@ -118,16 +118,16 @@ describe("broadcasting", () => {
     expect(sent[0].seq).toBe(before + 1);
     await answerAll();
     phase = "question";
-    void link.broadcastNow();
+    void connection.broadcastNow();
     expect(sent[1]).toMatchObject({ phase: "question", seq: before + 2 });
-    expect(link.seq).toBe(before + 2);
+    expect(connection.seq).toBe(before + 2);
   });
 
   it("confirms a burst of messages with one snapshot", async () => {
     open();
     await answerAll();
     for (let i = 0; i < 5; i++) {
-      link.broadcastSoon();
+      connection.broadcastSoon();
       await vi.advanceTimersByTimeAsync(80);
     }
     expect(sent).toHaveLength(1);
@@ -142,8 +142,8 @@ describe("broadcasting", () => {
   it("keeps one broadcast under way and sends a change made meanwhile right after it", async () => {
     open();
     phase = "question";
-    void link.broadcastNow();
-    void link.broadcastNow();
+    void connection.broadcastNow();
+    void connection.broadcastNow();
     expect(sent).toHaveLength(1);
     await answerAll();
     expect(sent).toHaveLength(2);
@@ -220,7 +220,7 @@ describe("stopping", () => {
     expect(inbox.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sent).toHaveLength(1);
-    link.end({ phase: "finished", question_index: null, players: [] });
+    connection.end({ phase: "finished", question_index: null, players: [] });
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toHaveLength(1);
     expect(released).toBe(0);
@@ -236,7 +236,7 @@ describe("stopping", () => {
 
   it("leaves the session to another tab without releasing the pin", async () => {
     open();
-    link.stop();
+    connection.stop();
     inbox.message({ player_id: "ada", payload: { type: "join", nickname: "Ada" } });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sent).toHaveLength(1);
@@ -247,7 +247,7 @@ describe("stopping", () => {
   it("says farewell, then releases the pin, and nothing after", async () => {
     open();
     await answerAll();
-    link.end({ phase: "finished", question_index: null, players: [] });
+    connection.end({ phase: "finished", question_index: null, players: [] });
     expect(sent.at(-1)).toMatchObject({ phase: "finished", players: [] });
     expect(sent.at(-1)!.seq).toBeGreaterThan(sent[0].seq!);
     expect(released).toBe(0);
@@ -260,7 +260,7 @@ describe("stopping", () => {
   it("releases the pin even when the farewell fails", async () => {
     open();
     await answerAll();
-    link.end({ phase: "finished", question_index: null, players: [] });
+    connection.end({ phase: "finished", question_index: null, players: [] });
     pending.shift()!.fail(new Error("offline"));
     await vi.advanceTimersByTimeAsync(0);
     expect(released).toBe(1);
@@ -271,8 +271,8 @@ describe("stopping", () => {
     pending.shift()!.fail(new Error("offline"));
     await vi.advanceTimersByTimeAsync(5000);
     expect(status().down).toBe(true);
-    link.end();
-    expect(status()).toMatchObject(IDLE_LINK);
+    connection.end();
+    expect(status()).toMatchObject(IDLE_HOST);
     await vi.advanceTimersByTimeAsync(0);
     expect(released).toBe(1);
   });

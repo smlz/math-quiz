@@ -16,7 +16,7 @@ import { STALE_AFTER_MS, type ConnectionStatus } from "./streams";
 
 /** How long a sent message may stay unconfirmed before it is sent again. */
 export const RETRY_MS = 2000;
-/** How often the link checks. Finer than RETRY_MS so that a re-send follows
+/** How often the connection checks. Finer than RETRY_MS so that a re-send follows
  * the send it repeats by about RETRY_MS, whenever that happened: the host
  * confirms a burst of messages with one broadcast up to half a second later,
  * and a re-send that fires before then is wasted. */
@@ -25,7 +25,7 @@ export const TICK_MS = 500;
  * phone, a backgrounded tab), not that ticks merely ran late. */
 const SUSPENDED_AFTER_MS = 4 * TICK_MS;
 
-/** How the link is doing, as the participant's page shows it. */
+/** How the connection is doing, as the participant's page shows it. */
 export interface ParticipantStatus {
   /** This device's own connection, as the state stream reports it: down only
    * once it has been for RECONNECT_GRACE_MS. */
@@ -39,7 +39,7 @@ export interface ParticipantStatus {
   unreadable: boolean;
 }
 
-/** Nothing to report: before a link is opened, and after it was stopped. */
+/** Nothing to report: before a connection is opened, and after it was stopped. */
 export const IDLE_PARTICIPANT: Readonly<ParticipantStatus> = { stream: "open", overdue: null, unreadable: false };
 
 /** A message names its kind in `type`. At most one message of each kind is
@@ -49,7 +49,7 @@ export interface Message {
   type: string;
 }
 
-export interface ParticipantLinkOptions<S extends object, M extends Message> {
+export interface ParticipantConnectionOptions<S extends object, M extends Message> {
   client: RelayClient;
   pin: string;
   player: PlayerCredentials;
@@ -71,9 +71,9 @@ export interface ParticipantLinkOptions<S extends object, M extends Message> {
   describeMessage?: (message: M) => Record<string, unknown>;
 }
 
-export interface ParticipantLink<M extends Message> {
+export interface ParticipantConnection<M extends Message> {
   /** Sends `message` now. Fails if it does not get through, but there is no
-   * need to try again: as long as `unconfirmed` lists it, the link does. */
+   * need to try again: as long as `unconfirmed` lists it, the connection does. */
   send(message: M): Promise<void>;
   /** When a message of `kind` last went out, epoch ms; 0 if none has. */
   sentAt(kind: string): number;
@@ -82,9 +82,9 @@ export interface ParticipantLink<M extends Message> {
 }
 
 /** Starts reading the state, and sends whatever is unconfirmed at once. */
-export function openParticipantLink<S extends object, M extends Message>(
-  options: ParticipantLinkOptions<S, M>,
-): ParticipantLink<M> {
+export function openParticipantConnection<S extends object, M extends Message>(
+  options: ParticipantConnectionOptions<S, M>,
+): ParticipantConnection<M> {
   const { client, pin, player, codec } = options;
   const log = client.log;
   const describeMessage = options.describeMessage ?? ((message: M) => ({ type: message.type }));
@@ -164,7 +164,7 @@ export function openParticipantLink<S extends object, M extends Message>(
     },
   });
   const timer = setInterval(tick, TICK_MS);
-  // Nothing has been sent from this link yet, so whatever is unconfirmed
+  // Nothing has been sent from this connection yet, so whatever is unconfirmed
   // goes out now.
   tick();
 

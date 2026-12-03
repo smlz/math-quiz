@@ -7,8 +7,8 @@
 //
 // Reliability comes from idempotent state transfer, not from delivery
 // guarantees: the host re-broadcasts its complete state on every change and
-// every few seconds regardless (hostLink.ts), and participants re-send a
-// message until the state shows that it landed (participantLink.ts). Nothing
+// every few seconds regardless (hostConnection.ts), and participants re-send a
+// message until the state shows that it landed (participantConnection.ts). Nothing
 // here replays, buffers or acknowledges anything.
 //
 // Every payload goes out encoded, and comes in decoded, by the session's
@@ -66,7 +66,7 @@ export interface RelayClientOptions {
 }
 
 export interface RelayClient {
-  /** The log the client was made with, for the links built on it. */
+  /** The log the client was made with, for the connections built on it. */
   readonly log: RelayLog;
   /** Opens a session: its pin, and the token that makes this the host. */
   createSession(): Promise<HostCredentials>;

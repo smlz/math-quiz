@@ -3,9 +3,9 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import {
   encryptedCodec,
   IDLE_PARTICIPANT,
-  openParticipantLink,
+  openParticipantConnection,
   takeJoinLink,
-  type ParticipantLink,
+  type ParticipantConnection,
   type ParticipantStatus,
 } from "message-relay-client";
 import { relay } from "../api/relay";
@@ -66,12 +66,12 @@ debugLog("join link", { pin: joinedWith.pin ?? "-", key: joinedWith.keyFrom ?? "
 const status = ref<Status>("join");
 // The connection to the relay while this page takes part in a quiz: it reads
 // the snapshots and re-sends every message until a snapshot confirms it.
-let link: ParticipantLink<PlayerMessage> | null = null;
+let connection: ParticipantConnection<PlayerMessage> | null = null;
 // How that connection is doing. A snapshot that could not be decrypted means
-// the key in the link is not this quiz's.
-const linkStatus = ref<ParticipantStatus>({ ...IDLE_PARTICIPANT });
+// the key in the join link is not this quiz's.
+const connectionStatus = ref<ParticipantStatus>({ ...IDLE_PARTICIPANT });
 const banner = computed(() => {
-  const { stream, unreadable, overdue } = linkStatus.value;
+  const { stream, unreadable, overdue } = connectionStatus.value;
   return stream !== "open" ? "connection" : unreadable ? "link" : overdue;
 });
 const pin = ref<string | null>(null);
@@ -94,7 +94,7 @@ const joinNotice = ref<string | undefined>();
 
 // This tab has seen the end of the quiz in its address: a reload comes back to
 // the final screen, with nothing left to connect to -- nor to decrypt, should
-// the link have been opened again.
+// the join link have been opened again.
 const result = joinedWith.pin ? loadResult(joinedWith.pin) : null;
 if (result) {
   debugLog("final result restored", { pin: joinedWith.pin });
@@ -114,7 +114,7 @@ watch(answerAcknowledged, (acked) => {
 });
 
 function sinceSent(kind: PlayerMessage["type"]): string {
-  const sentAt = link?.sentAt(kind) ?? 0;
+  const sentAt = connection?.sentAt(kind) ?? 0;
   return sentAt ? `${Date.now() - sentAt}ms` : "-";
 }
 
@@ -135,7 +135,7 @@ const questionInstruction = computed(() =>
 
 /** The only thing that drives this screen. Every snapshot is complete, so it
  * is applied from scratch rather than merged -- missing one costs nothing but
- * the wait for the next. The link passes on only one newer than the last: an
+ * the wait for the next. The connection passes on only one newer than the last: an
  * old one would flip this screen back and forth between phases, and an old
  * question would even wipe out the answer already given to the current one. */
 function handleSnapshot(snapshot: SessionSnapshot) {
@@ -243,7 +243,7 @@ function persist() {
   });
 }
 
-/** What the host has not confirmed yet, for the link to re-send. The two
+/** What the host has not confirmed yet, for the connection to re-send. The two
  * are independent: during a question a snapshot only lists who has answered,
  * so a join made (or repeated after a reload) in that phase stays unconfirmed
  * until the answer itself lands. */
@@ -267,10 +267,10 @@ function unconfirmed(): PlayerMessage[] {
   return messages;
 }
 
-// The stopped link is kept until the next one replaces it: what it says about
+// The stopped connection is kept until the next one replaces it: what it says about
 // when it last sent goes into the log lines that follow.
 function teardown() {
-  link?.stop();
+  connection?.stop();
 }
 
 /** The host removed this player, most likely over its nickname. The id is
@@ -296,7 +296,7 @@ function leaveAfterRemoval() {
   revealCorrectIndex.value = null;
   myScore.value = 0;
   myRank.value = null;
-  linkStatus.value = { ...IDLE_PARTICIPANT };
+  connectionStatus.value = { ...IDLE_PARTICIPANT };
   status.value = "join";
 }
 
@@ -324,14 +324,14 @@ function onJoined(session: StoredPlayerSession, resumed: boolean) {
   status.value = resumed ? "resuming" : "lobby";
 
   // Nothing has been sent under this identity yet, so the join goes out now.
-  link = openParticipantLink<SessionSnapshot, PlayerMessage>({
+  connection = openParticipantConnection<SessionSnapshot, PlayerMessage>({
     client: relay,
     pin: session.pin,
     player: { playerId: session.playerId, playerToken: session.playerToken },
-    // PlayerJoin only joins with the link's key.
+    // PlayerJoin only joins with the join link's key.
     codec: encryptedCodec(joinedWith.key!, session.pin),
     onState: handleSnapshot,
-    onStatus: (next) => (linkStatus.value = next),
+    onStatus: (next) => (connectionStatus.value = next),
     unconfirmed,
     describeState: (snapshot) => ({ phase: snapshot.phase, q: snapshot.question_index }),
     // The nickname stays out of the log, see debugLog.ts.
@@ -346,13 +346,13 @@ async function answer(optionIndex: number) {
   answeredQuestionIndex.value = currentQuestionIndex.value;
   persist();
   try {
-    await link?.send({
+    await connection?.send({
       type: "answer",
       question_index: currentQuestionIndex.value,
       option_index: optionIndex,
     });
   } catch {
-    // The link keeps re-sending until a snapshot confirms it arrived.
+    // The connection keeps re-sending until a snapshot confirms it arrived.
   }
 }
 

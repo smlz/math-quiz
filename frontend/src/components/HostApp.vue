@@ -3,14 +3,14 @@ import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import {
   encryptedCodec,
   generateSessionKey,
-  IDLE_LINK,
+  IDLE_HOST,
   isSessionKey,
   joinLink,
   messagesAtRisk,
-  openHostLink,
+  openHostConnection,
   type HostCredentials,
-  type HostLink,
-  type LinkStatus,
+  type HostConnection,
+  type HostStatus,
   type TabLock,
 } from "message-relay-client";
 import { acquireHostLock, relay } from "../api/relay";
@@ -88,12 +88,12 @@ const joinUrl = computed(() =>
 // The quiz being hosted (hostGame.ts); null while the editor is showing.
 const game = ref<Game | null>(null);
 const status = computed<Status>(() => game.value?.round.phase ?? "setup");
-// The connection to the relay while this tab hosts the quiz (openHostLink).
+// The connection to the relay while this tab hosts the quiz (openHostConnection).
 // Only one tab hosts a quiz (acquireHostLock): any other stays silent, neither
-// broadcasting nor storing anything, so it has no link.
-let link: HostLink<SessionSnapshot> | null = null;
+// broadcasting nor storing anything, so it has no connection.
+let connection: HostConnection<SessionSnapshot> | null = null;
 let hostLock: TabLock | null = null;
-const linkStatus = ref<LinkStatus>({ ...IDLE_LINK });
+const connectionStatus = ref<HostStatus>({ ...IDLE_HOST });
 const otherTabHosts = ref(false);
 // The number of the latest snapshot sent before this page was reloaded.
 let restoredSeq = 0;
@@ -123,7 +123,7 @@ const answeredCount = computed(() => {
 const allAnswered = computed(() => playerCount.value > 0 && answeredCount.value >= playerCount.value);
 // Answers still on their way could be lost by revealing now.
 const revealAtRisk = computed(
-  () => messagesAtRisk(linkStatus.value, questionStartedAt.value) && !allAnswered.value,
+  () => messagesAtRisk(connectionStatus.value, questionStartedAt.value) && !allAnswered.value,
 );
 
 const answerButtonLabel = computed(() =>
@@ -164,17 +164,17 @@ function hostNewQuiz(quiz: ParsedQuiz, credentials: HostCredentials) {
   startHosting(game.value, credentials, key);
 }
 
-/** Opens the link for `hosted`, which broadcasts it from now on and hands it
+/** Opens the connection for `hosted`, which broadcasts it from now on and hands it
  * what its players send. */
 function startHosting(hosted: Game, credentials: HostCredentials, key: string, seq?: number) {
-  link = openHostLink<SessionSnapshot, PlayerMessage>({
+  connection = openHostConnection<SessionSnapshot, PlayerMessage>({
     client: relay,
     ...credentials,
     codec: encryptedCodec(key, credentials.pin),
     seq,
     snapshot: () => buildSnapshot(hosted),
     onMessage: (message) => handleMessage(hosted, message),
-    onStatus: (next) => (linkStatus.value = next),
+    onStatus: (next) => (connectionStatus.value = next),
     describe: describeSnapshot,
   });
 }
@@ -218,7 +218,7 @@ function handleMessage(hosted: Game, { player_id, payload }: IncomingMessage) {
   }
   // Confirm well before the next heartbeat -- and before the sender's retry
   // timer runs out -- so it sees its own message land without re-sending.
-  link?.broadcastSoon();
+  connection?.broadcastSoon();
 }
 
 // Who is who, for matching a pupil's log to this one. Kept in full rather than
@@ -240,7 +240,7 @@ watchEffect(() => {
 // localStorage until the host closes the quiz. That includes the final
 // screen, which keeps broadcasting after a reload too.
 function persistSession() {
-  if (!pin.value || !hostToken.value || !sessionKey.value || !game.value || !link) return;
+  if (!pin.value || !hostToken.value || !sessionKey.value || !game.value || !connection) return;
   saveHostSession({
     pin: pin.value,
     hostToken: hostToken.value,
@@ -248,7 +248,7 @@ function persistSession() {
     quizSource: quizSource.value,
     quizSrc: quizSrc.value ?? undefined,
     ...toStored(game.value),
-    seq: link.seq,
+    seq: connection.seq,
   });
 }
 
@@ -339,8 +339,8 @@ async function hostInThisTab(hosted: Game, credentials: HostCredentials, key: st
 /** Another tab has taken the quiz over, so this one stops at once. */
 function onTabLost() {
   debugLog("quiz taken over by another tab", { pin: pin.value });
-  link?.stop();
-  link = null;
+  connection?.stop();
+  connection = null;
   otherTabHosts.value = true;
   playersOpen.value = false;
   stopSound();
@@ -365,7 +365,7 @@ async function startNextQuestion() {
   } else {
     debugLog("finished");
   }
-  await link?.broadcastNow();
+  await connection?.broadcastNow();
 }
 
 /** "Antwort zeigen". */
@@ -381,7 +381,7 @@ async function revealAnswer() {
       correct: round.correctOrder.join(",") || "none",
     });
   }
-  await link?.broadcastNow();
+  await connection?.broadcastNow();
 }
 
 /** Whether to go ahead with a reveal: at once when everyone has answered;
@@ -394,14 +394,14 @@ function mayReveal(current: Game): boolean {
   const everyone = joined > 0 && answered >= joined;
   // While answers cannot reach this page, revealing would score the ones
   // still on their way as no answer at all. It stays the teacher's call.
-  if (!everyone && messagesAtRisk(linkStatus.value, questionStartedAt.value)) {
+  if (!everyone && messagesAtRisk(connectionStatus.value, questionStartedAt.value)) {
     const go = window.confirm(
       "Die Verbindung ist gerade unterbrochen. Antworten, die noch unterwegs sind, würden nicht mehr gezählt. Trotzdem die Antwort zeigen?",
     );
     debugLog("reveal during connection trouble", {
       confirmed: go,
-      inbox: linkStatus.value.inbox,
-      broadcast: linkStatus.value.broadcast,
+      inbox: connectionStatus.value.inbox,
+      broadcast: connectionStatus.value.broadcast,
     });
     return go;
   }
@@ -420,7 +420,7 @@ async function showStandings() {
   // Shows the final standings. The session stays up, heartbeat included, so
   // a phone that slept through this moment still gets its final rank.
   debugLog(current.round.phase === "finished" ? "finished" : "leaderboard");
-  await link?.broadcastNow();
+  await connection?.broadcastNow();
 }
 
 /** Takes a player out of the game, mainly for a rude nickname. */
@@ -431,7 +431,7 @@ async function confirmRemove(playerId: string) {
   if (!window.confirm(`«${nickname}» aus dem Quiz entfernen? Die Person kann mit einem anderen Namen neu beitreten.`)) return;
   debugLog("player removed", { player: playerId });
   removePlayer(current, playerId);
-  await link?.broadcastNow();
+  await connection?.broadcastNow();
 }
 
 /** Folds a duplicate entry into the one its pupil plays on now. */
@@ -449,7 +449,7 @@ async function confirmMerge(sourceId: string, targetId: string) {
     return;
   debugLog("players merged", { from: sourceId, into: targetId, points });
   mergePlayer(current, sourceId, targetId);
-  await link?.broadcastNow();
+  await connection?.broadcastNow();
 }
 
 /** Leaves the final screen. Only now do the snapshots stop and the pin is
@@ -464,7 +464,7 @@ function closeQuiz() {
  * host straight back to the editor -- there is nothing to show a rank for. */
 function endQuizNow() {
   if (!game.value) return;
-  const unreachable = linkStatus.value.refused || messagesAtRisk(linkStatus.value, questionStartedAt.value);
+  const unreachable = connectionStatus.value.refused || messagesAtRisk(connectionStatus.value, questionStartedAt.value);
   const question =
     "Quiz jetzt beenden? Alle Spieler:innen werden entfernt." +
     (unreachable ? " Die Verbindung ist gerade unterbrochen, darum erfahren sie vielleicht nichts davon." : "");
@@ -477,13 +477,13 @@ function endQuizNow() {
 }
 
 /** Ends the session -- telling the players `farewell`, if given -- and goes
- * back to the quiz editor, as if no session had ever been created. The link
- * stops before anything else: a connection that is down must not keep the
+ * back to the quiz editor, as if no session had ever been created. The
+ * connection stops before anything else: one that is down must not keep the
  * teacher in the quiz, and with the heartbeat stopped, no snapshot can follow
  * the farewell and bring the session back. */
 function leaveQuiz(farewell?: SessionSnapshot) {
-  link?.end(farewell);
-  link = null;
+  connection?.end(farewell);
+  connection = null;
   hostLock?.release();
   hostLock = null;
   clearHostSession();
@@ -491,14 +491,14 @@ function leaveQuiz(farewell?: SessionSnapshot) {
   pin.value = null;
   hostToken.value = null;
   sessionKey.value = null;
-  linkStatus.value = { ...IDLE_LINK };
+  connectionStatus.value = { ...IDLE_HOST };
   questionStartedAt.value = 0;
   visits.clear();
   playersOpen.value = false;
 }
 
 onUnmounted(() => {
-  link?.stop();
+  connection?.stop();
   detachSound?.();
   stopSound();
 });
@@ -506,11 +506,11 @@ onUnmounted(() => {
 
 <template>
   <div class="host-app">
-    <p v-if="linkStatus.refused && status !== 'setup'" class="host-app__reconnecting host-app__session-refused">
+    <p v-if="connectionStatus.refused && status !== 'setup'" class="host-app__reconnecting host-app__session-refused">
       Diese Sitzung ist nicht mehr gültig, die Spieler:innen sehen nichts mehr davon. Beende das Quiz und erstelle es
       neu.
     </p>
-    <p v-else-if="linkStatus.down && status !== 'setup'" class="host-app__reconnecting">
+    <p v-else-if="connectionStatus.down && status !== 'setup'" class="host-app__reconnecting">
       Verbindung wird wiederhergestellt …
     </p>
 

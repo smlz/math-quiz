@@ -32,7 +32,7 @@ risk!
 | Part | Location | Notes |
 |------|----------|-------|
 | Backend | [quiz_relay_api.py](quiz_relay_api.py) | A stateless FastAPI message relay. It only passes opaque, encrypted JSON. No database.|
-| Relay client | [message-relay-client/](message-relay-client) | The browser side of the relay, independent of the quiz: transport, host and participant links, end-to-end encryption, join link. TypeScript source, compiled by the app that imports it.|
+| Relay client | [message-relay-client/](message-relay-client) | Browser side of the message relay: transport, host and participant connections, end-to-end encryption, join link. TypeScript source.|
 | Frontend | [frontend/](frontend) | Vue 3 (Composition API) + Vite + TypeScript.|
 
 ## Prerequisites
@@ -101,7 +101,6 @@ npm run typecheck
 
 ```powershell
 cd message-relay-client
-npm install        # once
 npm test
 npm run typecheck
 ```
