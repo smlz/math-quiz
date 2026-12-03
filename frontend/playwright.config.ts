@@ -1,4 +1,27 @@
+import { createServer } from "node:net";
 import { defineConfig, devices } from "@playwright/test";
+
+/** A port nothing listens on right now, as the OS hands it out for port 0. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+// The run starts its own backend and preview server, each on a free port,
+// never the dev server on :8000 or a preview on :4173: stopping one of those
+// mid-run would fail every test still to come, and one already running would
+// keep the run from starting. Workers load this config again; the env vars
+// hand them the runner's ports instead of picking new ones.
+process.env.E2E_BACKEND_PORT ??= String(await freePort());
+process.env.E2E_PREVIEW_PORT ??= String(await freePort());
+const backendUrl = `http://127.0.0.1:${process.env.E2E_BACKEND_PORT}`;
+const previewUrl = `http://127.0.0.1:${process.env.E2E_PREVIEW_PORT}`;
 
 // Browser-driven e2e test (SPEC.md §12.2 step 6): boots the real FastAPI
 // backend and a production build behind `vite preview` (which proxies /api to
@@ -30,7 +53,7 @@ export default defineConfig({
     timeout: 60_000,
   },
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL: previewUrl,
     // Recording every test is slow, and hardly any of them ever need it. A
     // local run has no retries: add `--trace on` to look into a failure.
     trace: "on-first-retry",
@@ -55,10 +78,10 @@ export default defineConfig({
     {
       // The relay keeps no state anywhere, so each run starts clean with no
       // database or fixture setup at all.
-      command: "uv run uvicorn quiz_relay_api:app --host 127.0.0.1 --port 8000",
+      command: `uv run uvicorn quiz_relay_api:app --host 127.0.0.1 --port ${process.env.E2E_BACKEND_PORT}`,
       cwd: "..",
-      url: "http://127.0.0.1:8000/",
-      reuseExistingServer: !process.env.CI,
+      url: `${backendUrl}/`,
+      reuseExistingServer: false,
       timeout: 30_000,
       stdout: "pipe",
       stderr: "pipe",
@@ -71,12 +94,15 @@ export default defineConfig({
       //
       // A build rather than the dev server: a page loads one bundle instead of
       // some 70 modules, and it runs under the same Content-Security-Policy as
-      // the deployed site. `--mode e2e` keeps it off the live relay.
+      // the deployed site. `--mode e2e` keeps it off the live relay, and
+      // BACKEND_URL points its /api proxy at the backend started above.
       command:
         "npx vite build --mode e2e --outDir dist-e2e --emptyOutDir && " +
-        "npx vite preview --mode e2e --outDir dist-e2e --host 127.0.0.1 --port 4173 --strictPort",
+        "npx vite preview --mode e2e --outDir dist-e2e --host 127.0.0.1 " +
+        `--port ${process.env.E2E_PREVIEW_PORT} --strictPort`,
       cwd: ".",
-      url: "http://127.0.0.1:4173",
+      env: { BACKEND_URL: backendUrl },
+      url: previewUrl,
       // Never reused: a server left running would serve an out-of-date build,
       // and one from `npm run preview` would talk to the live relay.
       reuseExistingServer: false,

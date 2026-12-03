@@ -127,9 +127,10 @@ export default defineConfig({
     },
     // Relay API calls to the local backend during dev; the backend serves the
     // same `/api/v1` paths, so nothing is rewritten. In production the
-    // frontend targets the deployed relay directly.
+    // frontend targets the deployed relay directly. `vite preview` uses the
+    // same proxy; the e2e run sets BACKEND_URL to the backend it started.
     proxy: {
-      '/api': 'http://127.0.0.1:8000',
+      '/api': process.env.BACKEND_URL ?? 'http://127.0.0.1:8000',
     },
   },
   test: {
