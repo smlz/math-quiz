@@ -78,7 +78,7 @@ export default defineConfig({
     {
       // The relay keeps no state anywhere, so each run starts clean with no
       // database or fixture setup at all.
-      command: `uv run uvicorn quiz_relay_api:app --host 127.0.0.1 --port ${process.env.E2E_BACKEND_PORT}`,
+      command: `uv run uvicorn message_relay_api:app --host 127.0.0.1 --port ${process.env.E2E_BACKEND_PORT}`,
       cwd: "..",
       url: `${backendUrl}/`,
       reuseExistingServer: false,

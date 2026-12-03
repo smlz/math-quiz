@@ -8,7 +8,7 @@ import { debugLog } from "../debug/debugLog";
 // Vite's proxy to the local backend; the production build is served from
 // quiz.smlz.ch, which has no backend of its own, so it targets the relay
 // directly (that origin is on the relay's CORS allowlist, see
-// quiz_relay_api.py).
+// message_relay_api.py).
 const API_BASE = import.meta.env.DEV || import.meta.env.MODE === "e2e"
   ? "/api/v1"
   : "https://quiz-api.fastapicloud.dev/api/v1";

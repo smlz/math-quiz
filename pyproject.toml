@@ -19,7 +19,7 @@ dev = [
 package = false
 
 [tool.fastapi]
-entrypoint = "quiz_relay_api:app"
+entrypoint = "message_relay_api:app"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

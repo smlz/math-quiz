@@ -27,7 +27,7 @@ or the same link sent around, and answer questions in real time.
 
 | Layer          | Choice |
 |----------------|--------|
-| Backend        | FastAPI (async), a single stateless module: `quiz_relay_api.py` |
+| Backend        | FastAPI (async), a single stateless module: `message_relay_api.py` |
 | Database       | None (§6.1) |
 | Real-time sync | Server-Sent Events (SSE): two streams per session (§4.2) |
 | Encryption     | End to end, with the browsers' WebCrypto (AES-256-GCM, HKDF) (§4.2) |
@@ -895,7 +895,7 @@ browser request fails at the preflight.
 
 ## Appendix A — Relay framework (use-case independent)
 
-The relay (`quiz_relay_api.py`) and its client (`message-relay-client/`) are
+The relay (`message_relay_api.py`) and its client (`message-relay-client/`) are
 deliberately generic: nothing below mentions quizzes. This is the
 framework-level view the sections above build on. The quiz's players are
 the framework's *participants*, and its snapshot is the host's *state*.

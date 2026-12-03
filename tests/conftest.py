@@ -1,4 +1,4 @@
-"""Make the repo root importable, so tests can `import quiz_relay_api`."""
+"""Make the repo root importable, so tests can `import message_relay_api`."""
 
 import os
 import sys

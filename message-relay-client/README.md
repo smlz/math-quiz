@@ -1,7 +1,7 @@
 # message-relay-client
 
 The browser side of the stateless message relay
-([quiz_relay_api.py](../quiz_relay_api.py)). It knows nothing about quizzes:
+([message_relay_api.py](../message_relay_api.py)). It knows nothing about quizzes:
 one **host** broadcasts its state to every **participant** in a session, and
 participants send messages back to the host alone. The relay only forwards
 opaque JSON and stores nothing.

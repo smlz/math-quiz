@@ -31,7 +31,7 @@ risk!
 
 | Part | Location | Notes |
 |------|----------|-------|
-| Backend | [quiz_relay_api.py](quiz_relay_api.py) | A stateless FastAPI message relay. It only passes opaque, encrypted JSON. No database.|
+| Backend | [message_relay_api.py](message_relay_api.py) | A stateless FastAPI message relay. It only passes opaque, encrypted JSON. No database.|
 | Relay client | [message-relay-client/](message-relay-client) | Browser side of the message relay: transport, host and participant connections, end-to-end encryption, join link. TypeScript source.|
 | Frontend | [frontend/](frontend) | Vue 3 (Composition API) + Vite + TypeScript.|
 
@@ -75,7 +75,7 @@ npm run preview    # serve the production bundle locally
 ```
 
 The backend needs no build step; deploy it with `uv run fastapi deploy`, or
-with any ASGI server, e.g. `uvicorn quiz_relay_api:app`.
+with any ASGI server, e.g. `uvicorn message_relay_api:app`.
 
 The [CI workflow](.github/workflows/ci.yml) runs the full test suite on every
 push to `main`. Pushing a version tag (`v` plus the version in

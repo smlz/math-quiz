@@ -1,4 +1,4 @@
-"""Tests for the stateless relay backend (quiz_relay_api.py)."""
+"""Tests for the stateless relay backend (message_relay_api.py)."""
 
 import asyncio
 import contextlib
@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-import quiz_relay_api as relay
+import message_relay_api as relay
 
 
 @pytest.fixture(autouse=True)

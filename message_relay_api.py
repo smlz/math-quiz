@@ -1,4 +1,5 @@
-"""Math Quiz relay backend: an ephemeral, stateless message relay.
+"""Message relay backend: an ephemeral, stateless relay between a host and its
+participants.
 
 See SPEC.md (Appendix A). The host's browser owns the entire application
 state; this service is a transport and nothing else. It never parses a
@@ -445,7 +446,7 @@ with open(pathlib.Path(__file__).with_name("pyproject.toml"), "rb") as _pyprojec
 SOURCE_URL = "https://github.com/smlz/math-quiz"
 
 app = FastAPI(
-    title="Quiz Relay API",
+    title="Message Relay API",
     version=__version__,
     description=f"Source code: <{SOURCE_URL}>",
     license_info={"name": "AGPL-3.0-or-later", "identifier": "AGPL-3.0-or-later"},
