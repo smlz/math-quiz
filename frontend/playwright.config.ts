@@ -36,8 +36,8 @@ export default defineConfig({
   // than the previous 120s budget.
   timeout: 240_000,
   // Every test makes its own quiz on its own pin, so they share nothing but
-  // the machine. Two at a time left the tests that watch real timers stable
-  // on a 4-core laptop; `--workers` tries more.
+  // the machine: four at a time, one per core of a 4-core laptop. If the
+  // tests that watch real timers fail on a busier machine, try `--workers=2`.
   fullyParallel: true,
   workers: 4,
   // Once on CI, where a browser engine occasionally crashes outright (WebKit:

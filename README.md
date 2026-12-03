@@ -51,8 +51,7 @@ uv run fastapi dev
 ```
 
 Set `SERVER_SECRET` in production so tokens minted before a restart stay
-valid; without it a random one is generated per process, which is what you
-want locally and in tests.
+valid; without it a random one is generated per process.
 
 **2. Frontend** (from `frontend/`, serves on `http://127.0.0.1:5173`):
 
@@ -63,8 +62,8 @@ npm run dev
 ```
 
 Vite proxies `/api` to the backend, so open only the Vite URL in the browser.
-Players join at `/` through the lobby's join link (its QR code, or the
-link copied from the lobby); the host screen is at `/create`.
+Players join at `/` through the join link (QR code, or the
+link copied from the host lobby); the host screen is at `/create`.
 
 ## Building
 
@@ -83,21 +82,23 @@ push to `main`. Pushing a version tag (`v` plus the version in
 
 ## Running tests
 
-**Backend** (pytest, from the repo root):
+**Backend API tests**
 
 ```powershell
 uv run pytest -v
 ```
 
-**Frontend unit tests** (Vitest — quiz-file parser):
+**Frontend unit tests**
 
 ```powershell
 cd frontend
 npm test
 ```
 
-**Browser end-to-end test** (Playwright — drives a full multiplayer game with
-one host and two player contexts):
+**Browser end-to-end test**
+
+Playwright drives a full multiplayer game with one host and two player
+contexts
 
 ```powershell
 cd frontend
