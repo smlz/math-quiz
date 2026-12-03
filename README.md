@@ -82,23 +82,23 @@ push to `main`. Pushing a version tag (`v` plus the version in
 
 ## Running tests
 
-**Backend API tests**
+**Backend API tests:**
 
 ```powershell
 uv run pytest -v
 ```
 
-**Frontend unit tests**
+**Frontend unit tests:**
 
 ```powershell
 cd frontend
 npm test
 ```
 
-**Browser end-to-end test**
+**Browser end-to-end test:**
 
-Playwright drives a full multiplayer game with one host and two player
-contexts
+Playwright drives a set of full multiplayer games with one host and multiple
+player contexts.
 
 ```powershell
 cd frontend
