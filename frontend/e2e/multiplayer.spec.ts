@@ -3,7 +3,7 @@ import { openMessage, readLobby } from "./session";
 import { loadMathQuiz } from "./mathQuiz";
 
 // Full 3-question, 2-player game driven through real browser tabs (SPEC.md
-// §12.2 step 6), covering the whole host+player UI flow (setup -> lobby ->
+// §12.2), covering the whole host+player UI flow (setup -> lobby ->
 // question -> reveal -> leaderboard, three times -> finish).
 //
 // Uses typst/math-quiz.typ where three questions are needed, otherwise the

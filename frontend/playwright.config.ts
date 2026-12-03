@@ -23,7 +23,7 @@ process.env.E2E_PREVIEW_PORT ??= String(await freePort());
 const backendUrl = `http://127.0.0.1:${process.env.E2E_BACKEND_PORT}`;
 const previewUrl = `http://127.0.0.1:${process.env.E2E_PREVIEW_PORT}`;
 
-// Browser-driven e2e test (SPEC.md §12.2 step 6): boots the real FastAPI
+// Browser-driven e2e test (SPEC.md §12.2): boots the real FastAPI
 // backend and a production build behind `vite preview` (which proxies /api to
 // it, see vite.config.ts) and drives one host tab + player tabs against them.
 export default defineConfig({

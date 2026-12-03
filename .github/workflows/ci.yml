@@ -174,7 +174,7 @@ jobs:
           path: frontend/dist
 
   deploy-frontend:
-    # Backend first (SPEC.md §12.2): pages rely on what the relay does, such
+    # Backend first (SPEC.md §12.1): pages rely on what the relay does, such
     # as the pings on a quiet stream, from the moment they go live.
     needs: [build, deploy-backend]
     runs-on: ubuntu-latest

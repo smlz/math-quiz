@@ -3,7 +3,7 @@ import { request, test as base, type Route } from "@playwright/test";
 export * from "@playwright/test";
 
 // typst.ts loads its WASM, fonts and @preview packages from these at runtime
-// (SPEC.md §11), at versions that never change under the same URL.
+// (SPEC.md §9, §11), at versions that never change under the same URL.
 const CDN = /^https:\/\/(cdn\.jsdelivr\.net|packages\.typst\.org)\//;
 
 interface CdnFile {
