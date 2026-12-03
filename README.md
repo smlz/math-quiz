@@ -89,11 +89,12 @@ push to `main`. Pushing a version tag (`v` plus the version in
 uv run pytest -v
 ```
 
-**Frontend unit tests:**
+**Frontend unit tests and type check:**
 
 ```powershell
 cd frontend
 npm test
+npm run typecheck
 ```
 
 **Relay client unit tests and type check:**
