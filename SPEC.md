@@ -494,10 +494,18 @@ whether they happen in practice:
 - Both roles show a "reconnecting" banner: the host when publishing or its
   stream has been failing for 5 s, the player when its stream has been down
   for 5 s or after three missed heartbeats. Shorter outages, like the stream
-  rotation above, stay unannounced. Time the player page spent suspended (a
-  locked phone, a backgrounded tab) does not count as missed heartbeats, and
-  neither does the time before a stream that just reopened delivers its
-  first snapshot.
+  rotation above, stay unannounced, and so does the time before a stream
+  that just reopened delivers its first snapshot.
+- A player page that was **away** (a locked phone, a background tab, a
+  closed laptop lid) shows nothing while hidden. Once back, it first gets
+  15 s to reconnect and hear the next heartbeat, and a banner shows only if
+  that fails, even one that was up before the page left. A phone cuts its
+  connections while locked, so an outage that begins while the page is away
+  says nothing about the network, and an earlier one may have healed. A
+  page is away while `document.visibilityState` is `hidden`, or while it is
+  frozen, which shows only afterwards, as a gap of over 2 s between two
+  runs of a timer. On the page's return, its state stream is opened anew at
+  once unless it carried something within the last 6 s (a missed ping).
 - When heartbeats are missed while pings still arrive, the player's own
   connection works and the host has gone quiet. The banner then says that
   the teacher has no connection and asks pupils to wait rather than reload,

@@ -10,6 +10,16 @@ import {
 } from "./participantConnection";
 import { STALE_AFTER_MS, type StateHandlers } from "./streams";
 
+/** Stands in for the browser's document, which Node does not have. */
+class FakeDocument extends EventTarget {
+  visibilityState: DocumentVisibilityState = "visible";
+
+  show(state: DocumentVisibilityState) {
+    this.visibilityState = state;
+    this.dispatchEvent(new Event("visibilitychange"));
+  }
+}
+
 interface State {
   phase: string;
   players: string[];
@@ -205,6 +215,68 @@ describe("status", () => {
     stream.status!("open");
     await vi.advanceTimersByTimeAsync(2000);
     expect(status()).toEqual(IDLE_PARTICIPANT);
+  });
+
+  describe("on a page that was away", () => {
+    let doc: FakeDocument;
+
+    beforeEach(() => {
+      doc = new FakeDocument();
+      vi.stubGlobal("document", doc);
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Hides the page for `ms`, during which the stream says `meanwhile`. */
+    async function away(ms: number, meanwhile?: () => void) {
+      doc.show("hidden");
+      meanwhile?.();
+      await vi.advanceTimersByTimeAsync(ms);
+      doc.show("visible");
+    }
+
+    it("reports nothing while the page is hidden", async () => {
+      open();
+      doc.show("hidden");
+      stream.status!("reconnecting");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(statuses).toEqual([]);
+    });
+
+    it("gives a page that is back the time to reconnect and hear from the host", async () => {
+      open();
+      await away(60_000, () => stream.status!("reconnecting"));
+      await vi.advanceTimersByTimeAsync(STALE_AFTER_MS - 1000);
+      stream.status!("open");
+      stream.state({ phase: "lobby", players: [] });
+      await vi.advanceTimersByTimeAsync(STALE_AFTER_MS);
+      expect(statuses).toEqual([]);
+      expect(logged).toContain('page back {"after":"60s","how":"hidden","lastState":"60s ago"}');
+    });
+
+    it("reports an outage that outlasts that time", async () => {
+      open();
+      await away(60_000, () => stream.status!("reconnecting"));
+      await vi.advanceTimersByTimeAsync(STALE_AFTER_MS + 1000);
+      expect(status()).toEqual({ stream: "reconnecting", overdue: "connection", unreadable: false });
+    });
+
+    it("takes back an outage reported before the page left, to try again", async () => {
+      open();
+      await vi.advanceTimersByTimeAsync(STALE_AFTER_MS + 1000);
+      stream.status!("reconnecting");
+      expect(status()).toEqual({ stream: "reconnecting", overdue: "connection", unreadable: false });
+      await away(60_000);
+      expect(status()).toEqual(IDLE_PARTICIPANT);
+    });
+
+    it("reports an outage as usual once a state has arrived after the return", async () => {
+      open();
+      await away(60_000);
+      stream.state({ phase: "lobby", players: [] });
+      stream.status!("reconnecting");
+      expect(status().stream).toBe("reconnecting");
+    });
   });
 
   it("reports a state it could not read until a readable one arrives", () => {

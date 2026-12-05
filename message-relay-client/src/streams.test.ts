@@ -70,6 +70,16 @@ class FakeEventSource {
   }
 }
 
+/** Stands in for the browser's document, which Node does not have. */
+class FakeDocument extends EventTarget {
+  visibilityState: DocumentVisibilityState = "visible";
+
+  show(state: DocumentVisibilityState) {
+    this.visibilityState = state;
+    this.dispatchEvent(new Event("visibilitychange"));
+  }
+}
+
 describe("subscribeToState", () => {
   let states: State[];
   let pings: number;
@@ -201,6 +211,53 @@ describe("subscribeToState", () => {
       latest().emit("ping", {});
     }
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  describe("on a page that was away", () => {
+    let doc: FakeDocument;
+
+    beforeEach(() => {
+      doc = new FakeDocument();
+      vi.stubGlobal("document", doc);
+      FakeEventSource.instances = [];
+      subscribe(plainCodec);
+    });
+
+    it("opens a stream that has missed its pings anew at once", () => {
+      doc.show("hidden");
+      vi.advanceTimersByTime(60_000);
+      // Silence while hidden is not held against the stream.
+      expect(FakeEventSource.instances).toHaveLength(1);
+      doc.show("visible");
+      expect(FakeEventSource.instances).toHaveLength(2);
+      expect(FakeEventSource.instances[0].closed).toBe(true);
+    });
+
+    it("keeps a stream that carried something just now", () => {
+      doc.show("hidden");
+      for (let second = 0; second < 60; second += 5) {
+        vi.advanceTimersByTime(5000);
+        latest().emit("ping", {});
+      }
+      doc.show("visible");
+      expect(FakeEventSource.instances).toHaveLength(1);
+    });
+
+    it("cuts short a wait between reopens that grew while the page was away", () => {
+      doc.show("hidden");
+      for (const wait of [1000, 2000, 4000]) {
+        latest().fail(2);
+        vi.advanceTimersByTime(wait);
+      }
+      latest().fail(2);
+      expect(FakeEventSource.instances).toHaveLength(4);
+      doc.show("visible");
+      expect(FakeEventSource.instances).toHaveLength(5);
+      // And the next failure waits the shortest time again.
+      latest().fail(2);
+      vi.advanceTimersByTime(1000);
+      expect(FakeEventSource.instances).toHaveLength(6);
+    });
   });
 
   it("stops for good when unsubscribed", () => {

@@ -11,6 +11,7 @@
 
 import { MESSAGE_CHANNEL, STATE_CHANNEL, type PayloadCodec } from "./codec";
 import { describeError, type RelayLog } from "./log";
+import { watchPageResume } from "./pageResume";
 
 /** How often the host re-sends its state even when nothing changed. */
 export const HEARTBEAT_MS = 5000;
@@ -89,6 +90,9 @@ const REOPEN_MIN_MS = 1000;
 const REOPEN_MAX_MS = 10_000;
 /** How often the state stream checks that it still carries anything. */
 const WATCHDOG_MS = 1000;
+/** A stream that has carried nothing for this long has missed a ping, with a
+ * second's slack for the network. */
+const MISSED_PING_MS = KEEP_ALIVE_MS + 1000;
 
 export interface StateHandlers<S> {
   state: (state: S) => void;
@@ -110,6 +114,13 @@ export interface StateHandlers<S> {
  * an HTTP error ends it for good, and a connection that died silently never
  * errors at all, it just stops carrying anything, not even the relay's pings.
  *
+ * A page that was away (pageResume.ts) is likely to find its stream dead: a
+ * locked phone cuts its connections. Unless the stream carried something
+ * just now, it is opened anew at once on the page's return, rather than once
+ * it has been silent for SILENT_AFTER_MS, and a wait between reopens that
+ * grew while the page was away is cut short. While the page is hidden, its
+ * silence is not held against the stream.
+ *
  * What arrives is decoded and passed on as an `S`, unchecked: whatever the
  * host sent is all there is to go by. */
 export function subscribeToState<S>(
@@ -123,7 +134,6 @@ export function subscribeToState<S>(
   const deliver = inOrder();
   let source: EventSource | null = null;
   let lastFrameAt = Date.now();
-  let lastCheckAt = Date.now();
   let reopenDelay = REOPEN_MIN_MS;
   let reopenTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
@@ -173,6 +183,14 @@ export function subscribeToState<S>(
     };
   }
 
+  /** Replaces the stream now, without waiting for the browser or a timer. */
+  function reopenNow() {
+    if (reopenTimer !== null) clearTimeout(reopenTimer);
+    source?.close();
+    reopenDelay = REOPEN_MIN_MS;
+    open();
+  }
+
   function reopenLater() {
     if (stopped || reopenTimer !== null) return;
     source?.close();
@@ -182,12 +200,18 @@ export function subscribeToState<S>(
     reopenDelay = Math.min(reopenDelay * 2, REOPEN_MAX_MS);
   }
 
+  const page = watchPageResume((awayMs) => {
+    if (stopped) return;
+    const silentFor = Date.now() - lastFrameAt;
+    if (reopenTimer === null && silentFor <= MISSED_PING_MS) return;
+    log("state stream reopens", { after: "page back", away: `${Math.round(awayMs / 1000)}s`, silent: `${silentFor}ms` });
+    reopenNow();
+  });
+
   const watchdog = setInterval(() => {
+    page.check();
     const now = Date.now();
-    // A page that was suspended saw nothing because it ran nothing.
-    if (now - lastCheckAt > 4 * WATCHDOG_MS) lastFrameAt = now;
-    lastCheckAt = now;
-    if (!source || now - lastFrameAt <= SILENT_AFTER_MS) return;
+    if (page.away || !source || now - lastFrameAt <= SILENT_AFTER_MS) return;
     // Open but silent, or stuck connecting: either way nothing gets through.
     log("state stream silent", {
       for: `${now - lastFrameAt}ms`,
@@ -201,6 +225,7 @@ export function subscribeToState<S>(
 
   return () => {
     stopped = true;
+    page.stop();
     clearInterval(watchdog);
     if (reopenTimer !== null) clearTimeout(reopenTimer);
     report.cancel();

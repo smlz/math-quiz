@@ -38,8 +38,15 @@ async function createQuiz(browser: Browser, acceptDialogs = true): Promise<{ hos
   return { host, lobby: await readLobby(host) };
 }
 
-async function joinByLink(browser: Browser, lobby: Lobby, nickname: string): Promise<Page> {
+/** `setUp` runs before the page loads. */
+async function joinByLink(
+  browser: Browser,
+  lobby: Lobby,
+  nickname: string,
+  setUp?: (page: Page) => Promise<void>,
+): Promise<Page> {
   const page = await newDevice(browser);
+  await setUp?.(page);
   await page.goto(lobby.link);
   await page.getByLabel("Nickname").fill(nickname);
   await page.getByRole("button", { name: "Beitreten" }).click();
@@ -414,6 +421,64 @@ test("a pupil coming back is not told that the quiz has yet to start", async ({ 
   await expect(ada.getByText("Warte, bis das Quiz startet")).toHaveCount(0);
   await expect(ada.locator(".player-app__reconnecting--host")).toContainText("nicht neu laden", { timeout: 30_000 });
   await expect(ada.getByRole("heading", { name: "Verbinde wieder…" })).toBeVisible();
+});
+
+/** Plays the browser hiding or showing the page, as on locking a phone. */
+async function setVisibility(page: Page, state: DocumentVisibilityState) {
+  await page.evaluate((state) => {
+    Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
+type StreamCutter = { cutStreams(): void };
+
+/** Lets the test cut the page's open streams, as a phone does on locking.
+ * Going offline alone does not: it fails new requests only. */
+async function allowCuttingStreams(page: Page) {
+  await page.addInitScript(() => {
+    const open: EventSource[] = [];
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        open.push(this);
+      }
+    };
+    const cutter: StreamCutter = {
+      cutStreams() {
+        for (const source of open.splice(0)) {
+          source.close();
+          source.dispatchEvent(new Event("error"));
+        }
+      },
+    };
+    Object.assign(window, cutter);
+  });
+}
+
+test("a pupil back from a locked phone sees no banner while the page reconnects", async ({ browser }) => {
+  const { host, lobby } = await createQuiz(browser);
+  const ada = await joinByLink(browser, lobby, "Ada", allowCuttingStreams);
+  // A banner that shows for a moment only counts too.
+  await ada.evaluate(() => {
+    new MutationObserver(() => {
+      if (document.querySelector(".player-app__reconnecting")) document.body.dataset.bannerSeen = "yes";
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+
+  // The phone is locked and cuts the connection, for longer than any grace
+  // period. Once unlocked, the network takes a moment longer to come back.
+  await setVisibility(ada, "hidden");
+  await ada.context().setOffline(true);
+  await ada.evaluate(() => (window as unknown as StreamCutter).cutStreams());
+  await ada.waitForTimeout(8000);
+  await setVisibility(ada, "visible");
+  await ada.waitForTimeout(3000);
+  await ada.context().setOffline(false);
+
+  await host.getByRole("button", { name: "Frage starten" }).click();
+  await expect(ada.locator(".player-answer-grid__option")).toHaveCount(4);
+  expect(await ada.evaluate(() => document.body.dataset.bannerSeen ?? "no")).toBe("no");
 });
 
 test("a reload of the final screen keeps the rank", async ({ browser }) => {
