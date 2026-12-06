@@ -101,6 +101,7 @@ npm run typecheck
 
 ```powershell
 cd message-relay-client
+npm install    # once
 npm test
 npm run typecheck
 ```
