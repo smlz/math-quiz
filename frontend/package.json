@@ -21,7 +21,7 @@
     "@myriaddreamin/typst-ts-renderer": "0.7.0",
     "@myriaddreamin/typst-ts-web-compiler": "0.7.0",
     "@myriaddreamin/typst.ts": "0.7.0",
-    "@playwright/test": "^1.65.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-vue": "^6.0.11",
